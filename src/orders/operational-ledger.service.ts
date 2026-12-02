@@ -144,7 +144,8 @@ export class OperationalLedgerService {
 
   /**
    * Stock of an order at a hub from the invoice ledger:
-   * SUM(INBOUND) - SUM(OUTBOUND + TRANSFER). Returns null when the hub has no ledger rows.
+   * SUM(INBOUND + signed ADJUSTMENT) - SUM(OUTBOUND + TRANSFER).
+   * Returns null when the hub has no ledger rows.
    */
   async getHubStock(
     orderId: number,
@@ -154,6 +155,7 @@ export class OperationalLedgerService {
     const rows = await this.em(manager).query(
       `SELECT COUNT(*)::int AS "cnt",
               COALESCE(SUM(CASE WHEN "type" = 'INBOUND' THEN "quantity"
+                                WHEN "type" = 'ADJUSTMENT' THEN "quantity"
                                 WHEN "type" IN ('OUTBOUND', 'TRANSFER') THEN -"quantity"
                                 ELSE 0 END), 0)::int AS "stock"
        FROM "order_inventory_transaction"
@@ -202,8 +204,10 @@ export class OperationalLedgerService {
     const em = this.em(manager);
     const rows = await em.query(
       `SELECT
-         COALESCE(SUM(CASE WHEN "type" = 'INBOUND' THEN COALESCE("weight", 0) ELSE 0 END), 0)::float AS "inboundWeight",
-         COALESCE(SUM(CASE WHEN "type" = 'INBOUND' THEN COALESCE("volume", 0) ELSE 0 END), 0)::float AS "inboundVolume",
+         COALESCE(SUM(CASE WHEN "type" = 'INBOUND' THEN COALESCE("weight", 0)
+                           WHEN "type" = 'ADJUSTMENT' THEN COALESCE("weight", 0) ELSE 0 END), 0)::float AS "inboundWeight",
+         COALESCE(SUM(CASE WHEN "type" = 'INBOUND' THEN COALESCE("volume", 0)
+                           WHEN "type" = 'ADJUSTMENT' THEN COALESCE("volume", 0) ELSE 0 END), 0)::float AS "inboundVolume",
          COALESCE(SUM(CASE WHEN "type" IN ('OUTBOUND', 'TRANSFER') THEN COALESCE("weight", 0) ELSE 0 END), 0)::float AS "exportedWeight",
          COALESCE(SUM(CASE WHEN "type" IN ('OUTBOUND', 'TRANSFER') THEN COALESCE("volume", 0) ELSE 0 END), 0)::float AS "exportedVolume"
        FROM "order_inventory_transaction"
@@ -390,19 +394,19 @@ export class OperationalLedgerService {
   // SQL fragments (TypeORM query builder, main alias `order`, param `:userHubId`)
   // ───────────────────────────────────────────────────────────────────────────
 
-  /** Ledger stock of `order` at the viewer hub. */
+  /** Ledger stock of `order` at the viewer hub, including signed adjustments. */
   hubStockSql(): string {
-    return `COALESCE((SELECT SUM(CASE WHEN hstx."type" = 'INBOUND' THEN hstx."quantity" WHEN hstx."type" IN ('OUTBOUND', 'TRANSFER') THEN -hstx."quantity" ELSE 0 END) FROM "order_inventory_transaction" hstx WHERE hstx."orderId" = order.id AND hstx."hubId" = :userHubId AND hstx."deletedAt" IS NULL), 0)`;
+    return `COALESCE((SELECT SUM(CASE WHEN hstx."type" = 'INBOUND' THEN hstx."quantity" WHEN hstx."type" = 'ADJUSTMENT' THEN hstx."quantity" WHEN hstx."type" IN ('OUTBOUND', 'TRANSFER') THEN -hstx."quantity" ELSE 0 END) FROM "order_inventory_transaction" hstx WHERE hstx."orderId" = order.id AND hstx."hubId" = :userHubId AND hstx."deletedAt" IS NULL), 0)`;
   }
 
   /** Signed inventory weight currently held at the viewer hub. */
   hubWeightSql(): string {
-    return `COALESCE((SELECT SUM(CASE WHEN hwt."type" = 'ADJUSTMENT' THEN COALESCE(hwt."weight", 0) WHEN hwt."type" = 'INBOUND' THEN COALESCE(hwt."weight", CASE WHEN COALESCE(order.totalQuantity, 0) > 0 THEN order.totalWeight::float * hwt."quantity"::float / order.totalQuantity::float ELSE 0 END) WHEN hwt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hwt."weight", CASE WHEN COALESCE(order.totalQuantity, 0) > 0 THEN order.totalWeight::float * hwt."quantity"::float / order.totalQuantity::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hwt WHERE hwt."orderId" = order.id AND hwt."hubId" = :userHubId AND hwt."deletedAt" IS NULL), 0)`;
+    return `COALESCE((SELECT SUM(CASE WHEN hwt."type" = 'ADJUSTMENT' THEN COALESCE(hwt."weight", 0) WHEN hwt."type" = 'INBOUND' THEN COALESCE(hwt."weight", CASE WHEN COALESCE("order"."totalQuantity", 0) > 0 THEN "order"."totalWeight"::float * hwt."quantity"::float / "order"."totalQuantity"::float ELSE 0 END) WHEN hwt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hwt."weight", CASE WHEN COALESCE("order"."totalQuantity", 0) > 0 THEN "order"."totalWeight"::float * hwt."quantity"::float / "order"."totalQuantity"::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hwt WHERE hwt."orderId" = order.id AND hwt."hubId" = :userHubId AND hwt."deletedAt" IS NULL), 0)`;
   }
 
   /** Signed inventory volume currently held at the viewer hub. */
   hubVolumeSql(): string {
-    return `COALESCE((SELECT SUM(CASE WHEN hvt."type" = 'ADJUSTMENT' THEN COALESCE(hvt."volume", 0) WHEN hvt."type" = 'INBOUND' THEN COALESCE(hvt."volume", CASE WHEN COALESCE(order.totalQuantity, 0) > 0 THEN order.totalVolume::float * hvt."quantity"::float / order.totalQuantity::float ELSE 0 END) WHEN hvt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hvt."volume", CASE WHEN COALESCE(order.totalQuantity, 0) > 0 THEN order.totalVolume::float * hvt."quantity"::float / order.totalQuantity::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hvt WHERE hvt."orderId" = order.id AND hvt."hubId" = :userHubId AND hvt."deletedAt" IS NULL), 0)`;
+    return `COALESCE((SELECT SUM(CASE WHEN hvt."type" = 'ADJUSTMENT' THEN COALESCE(hvt."volume", 0) WHEN hvt."type" = 'INBOUND' THEN COALESCE(hvt."volume", CASE WHEN COALESCE("order"."totalQuantity", 0) > 0 THEN "order"."totalVolume"::float * hvt."quantity"::float / "order"."totalQuantity"::float ELSE 0 END) WHEN hvt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hvt."volume", CASE WHEN COALESCE("order"."totalQuantity", 0) > 0 THEN "order"."totalVolume"::float * hvt."quantity"::float / "order"."totalQuantity"::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hvt WHERE hvt."orderId" = order.id AND hvt."hubId" = :userHubId AND hvt."deletedAt" IS NULL), 0)`;
   }
 
   /**
