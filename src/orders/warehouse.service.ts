@@ -356,6 +356,8 @@ export class WarehouseService {
       {
         hubStatus: string;
         hubStock: number;
+        hubWeight: number;
+        hubVolume: number;
         pendingOutboundQuantity: number;
         pendingOutboundWeight: number;
         pendingOutboundVolume: number;
@@ -369,6 +371,8 @@ export class WarehouseService {
       {
         hubStatus: string;
         hubStock: number;
+        hubWeight: number;
+        hubVolume: number;
         pendingOutboundQuantity: number;
         pendingOutboundWeight: number;
         pendingOutboundVolume: number;
@@ -386,6 +390,8 @@ export class WarehouseService {
         .select('order.id', 'id')
         .addSelect(this.ledgerService.hubStatusSql(), 'hubStatus')
         .addSelect(this.ledgerService.hubStockSql(), 'hubStock')
+        .addSelect(this.ledgerService.hubWeightSql(), 'hubWeight')
+        .addSelect(this.ledgerService.hubVolumeSql(), 'hubVolume')
         .where('order.id IN (:...orderIds)', { orderIds })
         .setParameter('userHubId', hubId)
         .getRawMany(),
@@ -395,6 +401,8 @@ export class WarehouseService {
     for (const r of rows) {
       const id = Number(r.id);
       const hubStock = Number(r.hubStock) || 0;
+      const hubWeight = Number(r.hubWeight) || 0;
+      const hubVolume = Number(r.hubVolume) || 0;
       const pendingAlloc = pendingAllocMap.get(id);
       const pendingOutboundQuantity = pendingAlloc?.pendingQty ?? 0;
       const pendingOutboundWeight = pendingAlloc?.pendingWeight ?? 0;
@@ -408,6 +416,8 @@ export class WarehouseService {
       map.set(id, {
         hubStatus: r.hubStatus,
         hubStock,
+        hubWeight,
+        hubVolume,
         pendingOutboundQuantity,
         pendingOutboundWeight,
         pendingOutboundVolume,
@@ -795,6 +805,8 @@ export class WarehouseService {
             {
               hubStatus: string;
               hubStock: number;
+              hubWeight: number;
+              hubVolume: number;
               pendingOutboundQuantity: number;
               pendingOutboundTripCodes: string[];
               effectiveHubStock: number;
@@ -1069,17 +1081,21 @@ export class WarehouseService {
       const remainingWeight =
         availQtyForMetrics <= 0
           ? 0
-          : Math.max(
-              0,
-              round3Metric(baseTotalWeight - exportedWeight - pendingOutWeight),
-            );
+          : view?.hubWeight !== undefined
+            ? Math.max(0, round3Metric(Number(view.hubWeight) || 0))
+            : Math.max(
+                0,
+                round3Metric(baseTotalWeight - exportedWeight - pendingOutWeight),
+              );
       const remainingVolume =
         availQtyForMetrics <= 0
           ? 0
-          : Math.max(
-              0,
-              round3Metric(baseTotalVolume - exportedVolume - pendingOutVolume),
-            );
+          : view?.hubVolume !== undefined
+            ? Math.max(0, round3Metric(Number(view.hubVolume) || 0))
+            : Math.max(
+                0,
+                round3Metric(baseTotalVolume - exportedVolume - pendingOutVolume),
+              );
 
       return {
         ...item,
@@ -1091,6 +1107,8 @@ export class WarehouseService {
         pendingOutboundVolume: pendingOutVolume,
         remainingWeight,
         remainingVolume,
+        hubWeight: view?.hubWeight,
+        hubVolume: view?.hubVolume,
         pickupAddress: pickupAddr || item.originHubEntity?.name || '',
         deliveryAddress:
           deliveryAddr ||
@@ -1489,21 +1507,25 @@ export class WarehouseService {
     const groupRemainingWeight =
       groupAvailStock <= 0
         ? 0
-        : Math.max(
-            0,
-            round3(
-              groupTotalWeight - groupExportedWeight - groupPendingOutWeight,
-            ),
-          );
+        : first.hubWeight !== undefined
+          ? Math.max(0, round3(sum((it) => Number(it.hubWeight) || 0)))
+          : Math.max(
+              0,
+              round3(
+                groupTotalWeight - groupExportedWeight - groupPendingOutWeight,
+              ),
+            );
     const groupRemainingVolume =
       groupAvailStock <= 0
         ? 0
-        : Math.max(
-            0,
-            round3(
-              groupTotalVolume - groupExportedVolume - groupPendingOutVolume,
-            ),
-          );
+        : first.hubVolume !== undefined
+          ? Math.max(0, round3(sum((it) => Number(it.hubVolume) || 0)))
+          : Math.max(
+              0,
+              round3(
+                groupTotalVolume - groupExportedVolume - groupPendingOutVolume,
+              ),
+            );
 
     // The warehouse list and its ALL/stored totals represent stock still held,
     // while completed and draft views keep their full order metrics.
@@ -1532,6 +1554,8 @@ export class WarehouseService {
       pendingOutboundVolume: groupPendingOutVolume,
       remainingWeight: groupRemainingWeight,
       remainingVolume: groupRemainingVolume,
+      hubWeight: groupRemainingWeight,
+      hubVolume: groupRemainingVolume,
       hubStock: normalizedHubStock,
       pendingOutboundQuantity: totalPendingOutbound,
       pendingOutboundTripCodes,

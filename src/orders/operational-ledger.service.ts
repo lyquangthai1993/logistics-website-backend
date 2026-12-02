@@ -395,6 +395,16 @@ export class OperationalLedgerService {
     return `COALESCE((SELECT SUM(CASE WHEN hstx."type" = 'INBOUND' THEN hstx."quantity" WHEN hstx."type" IN ('OUTBOUND', 'TRANSFER') THEN -hstx."quantity" ELSE 0 END) FROM "order_inventory_transaction" hstx WHERE hstx."orderId" = order.id AND hstx."hubId" = :userHubId AND hstx."deletedAt" IS NULL), 0)`;
   }
 
+  /** Signed inventory weight currently held at the viewer hub. */
+  hubWeightSql(): string {
+    return `COALESCE((SELECT SUM(CASE WHEN hwt."type" = 'ADJUSTMENT' THEN COALESCE(hwt."weight", 0) WHEN hwt."type" = 'INBOUND' THEN COALESCE(hwt."weight", CASE WHEN COALESCE(order."totalQuantity", 0) > 0 THEN order."totalWeight"::float * hwt."quantity"::float / order."totalQuantity"::float ELSE 0 END) WHEN hwt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hwt."weight", CASE WHEN COALESCE(order."totalQuantity", 0) > 0 THEN order."totalWeight"::float * hwt."quantity"::float / order."totalQuantity"::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hwt WHERE hwt."orderId" = order.id AND hwt."hubId" = :userHubId AND hwt."deletedAt" IS NULL), 0)`;
+  }
+
+  /** Signed inventory volume currently held at the viewer hub. */
+  hubVolumeSql(): string {
+    return `COALESCE((SELECT SUM(CASE WHEN hvt."type" = 'ADJUSTMENT' THEN COALESCE(hvt."volume", 0) WHEN hvt."type" = 'INBOUND' THEN COALESCE(hvt."volume", CASE WHEN COALESCE(order."totalQuantity", 0) > 0 THEN order."totalVolume"::float * hvt."quantity"::float / order."totalQuantity"::float ELSE 0 END) WHEN hvt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hvt."volume", CASE WHEN COALESCE(order."totalQuantity", 0) > 0 THEN order."totalVolume"::float * hvt."quantity"::float / order."totalQuantity"::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hvt WHERE hvt."orderId" = order.id AND hvt."hubId" = :userHubId AND hvt."deletedAt" IS NULL), 0)`;
+  }
+
   /**
    * Goods of `order` are on a trip whose stop at the viewer hub is still PENDING and the
    * order is meant to be unloaded there (its final hub is the viewer hub, has no hub, or
