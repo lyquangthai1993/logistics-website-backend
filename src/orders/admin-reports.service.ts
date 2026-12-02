@@ -3313,8 +3313,14 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         o."totalVolume",
         stock."hubId" AS "currentHubId",
         stock."hubStock",
-        stock."hubWeight",
-        stock."hubVolume"
+        CASE
+          WHEN stock."hubStock" - pending."pendingQty" <= 0 THEN 0
+          ELSE stock."hubWeight"
+        END AS "hubWeight",
+        CASE
+          WHEN stock."hubStock" - pending."pendingQty" <= 0 THEN 0
+          ELSE stock."hubVolume"
+        END AS "hubVolume"
       FROM "order" o
       JOIN LATERAL (
         SELECT tx."hubId",
@@ -3374,6 +3380,15 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
                         WHEN tx.type IN ('OUTBOUND', 'TRANSFER') THEN -tx.quantity
                         ELSE 0 END) > 0
       ) stock ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(t."quantityAllocated"), 0)::int AS "pendingQty"
+        FROM "trip" t
+        WHERE t."orderId" = o.id
+          AND t."originHubId" = stock."hubId"
+          AND t.status = 'PENDING'
+          AND t.type IN ('OUTBOUND', 'TRANSFER')
+          AND t."deletedAt" IS NULL
+      ) pending ON TRUE
       JOIN "hub" report_hub ON report_hub.id = stock."hubId"
       WHERE o."deletedAt" IS NULL
         AND report_hub.level = 1
@@ -3619,9 +3634,12 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
       d.onhandOrderCount = d.onhandOrderCodes.size;
       d.draftOrderCount = d.draftOrderCodes.size;
       const onhandW = Math.round(d.onhandWeightKg * 100) / 100;
-      const onhandV = Math.round(d.onhandVolumeCbm * 10) / 10;
+      // Keep snapshot precision aligned with WarehouseHubOrderSummary. The UI
+      // may format this value for display, but aggregation must not lose
+      // precision per region before the hub total is calculated.
+      const onhandV = Math.round(d.onhandVolumeCbm * 1000) / 1000;
       const draftW = Math.round(d.draftWeightKg * 100) / 100;
-      const draftV = Math.round(d.draftVolumeCbm * 10) / 10;
+      const draftV = Math.round(d.draftVolumeCbm * 1000) / 1000;
       const onhandCodesJson = JSON.stringify([...d.onhandOrderCodes]).replace(
         /'/g,
         "''",
@@ -3631,9 +3649,9 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         "''",
       );
       const incomingW = Math.round(d.incomingWeightKg * 100) / 100;
-      const incomingV = Math.round(d.incomingVolumeCbm * 10) / 10;
+      const incomingV = Math.round(d.incomingVolumeCbm * 1000) / 1000;
       const totalW = Math.round((onhandW + incomingW) * 100) / 100;
-      const totalV = Math.round((onhandV + incomingV) * 10) / 10;
+      const totalV = Math.round((onhandV + incomingV) * 1000) / 1000;
 
       valueRows.push(
         `('${reportDate}', ${d.hubId}, '${d.region}', ${onhandW}, ${onhandV}, ${d.onhandPackageCount}, ${d.onhandOrderCount}, ${draftW}, ${draftV}, ${d.draftOrderCount}, '${onhandCodesJson}'::jsonb, '${draftCodesJson}'::jsonb, ${incomingW}, ${incomingV}, ${d.incomingPackageCount}, ${d.incomingTripIds.size}, ${totalW}, ${totalV}, '${triggeredBy}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
