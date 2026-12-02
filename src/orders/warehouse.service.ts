@@ -876,8 +876,8 @@ export class WarehouseService {
                   : 0)
             );
           }, 0);
-      const ledgerHubWeight = round3Metric(signedHubMetric('weight'));
-      const ledgerHubVolume = round3Metric(signedHubMetric('volume'));
+      const ledgerHubWeight = Math.round(signedHubMetric('weight') * 1000) / 1000;
+      const ledgerHubVolume = Math.round(signedHubMetric('volume') * 1000) / 1000;
 
       const inboundTxs = hubTxs
         .filter((t) => t.type === InventoryTransactionType.INBOUND)
