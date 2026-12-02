@@ -55,6 +55,7 @@ import {
 import { RedisCacheService } from '../redis/redis-cache.service';
 import { WarehouseHubOrderSummaryEntity } from './infrastructure/persistence/relational/entities/warehouse-hub-order-summary.entity';
 import { ProvinceReferenceService } from '../provinces/province-reference.service';
+import { formatInboundTripReceiveDate } from './utils/inbound-trip-date';
 
 export interface WarehouseOrdersResult {
   data: Array<
@@ -6433,20 +6434,14 @@ export class WarehouseService {
         r.status === 'COMPLETED'
           ? tripTx?.createdAt || r.processedAt || r.updatedAt || null
           : null;
-      const effectiveInboundDateSource =
-        r.status === 'COMPLETED'
-          ? confirmedAt || r.pickupDate || r.createdAt
-          : r.status === 'DELETED'
-            ? r.deletedAt || r.updatedAt || r.pickupDate || r.createdAt
-            : r.updatedAt || r.createdAt || r.pickupDate;
-      const receiveDateStr = effectiveInboundDateSource
-        ? typeof effectiveInboundDateSource === 'string' &&
-          /^\d{4}-\d{2}-\d{2}$/.test(effectiveInboundDateSource)
-          ? effectiveInboundDateSource
-          : new Date(effectiveInboundDateSource).toLocaleDateString('sv-SE', {
-              timeZone: 'Asia/Ho_Chi_Minh',
-            })
-        : undefined;
+      const receiveDateStr = formatInboundTripReceiveDate(
+        r.status,
+        r.pickupDate,
+        r.updatedAt,
+        r.createdAt,
+        r.deletedAt,
+        confirmedAt,
+      );
 
       const tripOrder = tripOrders.find((o) => o.createdByUserId);
       const matchedTrip = trips.find(
