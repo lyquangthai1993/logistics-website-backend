@@ -946,11 +946,13 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
           COALESCE(NULLIF(tx."tripCode", ''), NULLIF(tx."invoiceCode", ''), tx.id::text) AS "tripKey",
           COALESCE(tx."quantity", 0)::int AS "qty",
           CASE
+            WHEN tx."type" = 'ADJUSTMENT' THEN COALESCE(tx."volume", 0)::float
             WHEN COALESCE(tx."volume", 0) > 0 THEN tx."volume"::float
             WHEN COALESCE(o."totalQuantity", 0) > 0 THEN (COALESCE(o."totalVolume", 0)::float * COALESCE(tx."quantity", 0)::float / o."totalQuantity"::float)
             ELSE 0::float
           END AS "effVolume",
           CASE
+            WHEN tx."type" = 'ADJUSTMENT' THEN COALESCE(tx."weight", 0)::float
             WHEN COALESCE(tx."weight", 0) > 0 THEN tx."weight"::float
             WHEN COALESCE(o."totalQuantity", 0) > 0 THEN (COALESCE(o."totalWeight", 0)::float * COALESCE(tx."quantity", 0)::float / o."totalQuantity"::float)
             ELSE 0::float
@@ -1386,18 +1388,20 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         TO_CHAR(tx."createdAt" + INTERVAL '1 hour', 'YYYY-MM-DD') AS "reportDate",
         COALESCE(tx."hubId", o."originHubId", o."currentHubId")::int AS "hubId",
         COALESCE(SUM(CASE
+          WHEN tx."type" = 'ADJUSTMENT' THEN tx."volume"::float
           WHEN COALESCE(tx."volume", 0) > 0 THEN tx."volume"::float
           WHEN COALESCE(o."totalQuantity", 0) > 0 THEN o."totalVolume"::float * tx."quantity"::float / o."totalQuantity"::float
           ELSE 0
         END), 0)::float AS "volumeCbm",
         COALESCE(SUM(CASE
+          WHEN tx."type" = 'ADJUSTMENT' THEN tx."weight"::float
           WHEN COALESCE(tx."weight", 0) > 0 THEN tx."weight"::float
           WHEN COALESCE(o."totalQuantity", 0) > 0 THEN o."totalWeight"::float * tx."quantity"::float / o."totalQuantity"::float
           ELSE 0
         END), 0)::float AS "weightKg",
         COALESCE(SUM(tx."quantity"), 0)::int AS "packageCount",
-        COUNT(DISTINCT COALESCE(NULLIF(tx."tripCode", ''), NULLIF(tx."invoiceCode", ''), tx.id::text))::int AS "tripCount",
-        COUNT(DISTINCT tx."orderId")::int AS "orderCount"
+        COUNT(DISTINCT COALESCE(NULLIF(tx."tripCode", ''), NULLIF(tx."invoiceCode", ''), tx.id::text)) FILTER (WHERE tx."type" = 'INBOUND')::int AS "tripCount",
+        COUNT(DISTINCT tx."orderId") FILTER (WHERE tx."type" = 'INBOUND')::int AS "orderCount"
       FROM "order_inventory_transaction" tx
       INNER JOIN "order" o ON o.id = tx."orderId" AND o."deletedAt" IS NULL
       JOIN "hub" report_hub ON report_hub.id = COALESCE(tx."hubId", o."originHubId", o."currentHubId")
@@ -1875,6 +1879,7 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         COALESCE(SUM(tx."quantity"), 0)::int AS "packageCount",
         COALESCE(SUM(
           CASE
+            WHEN tx."type" = 'ADJUSTMENT' THEN COALESCE(tx."weight", 0)::float
             WHEN COALESCE(tx."weight", 0) > 0 THEN tx."weight"::float
             WHEN COALESCE(o."totalQuantity", 0) > 0 THEN (COALESCE(o."totalWeight", 0)::float * COALESCE(tx."quantity", 0)::float / o."totalQuantity"::float)
             ELSE 0::float
@@ -1882,6 +1887,7 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         ), 0)::float AS "weightKg",
         COALESCE(SUM(
           CASE
+            WHEN tx."type" = 'ADJUSTMENT' THEN COALESCE(tx."volume", 0)::float
             WHEN COALESCE(tx."volume", 0) > 0 THEN tx."volume"::float
             WHEN COALESCE(o."totalQuantity", 0) > 0 THEN (COALESCE(o."totalVolume", 0)::float * COALESCE(tx."quantity", 0)::float / o."totalQuantity"::float)
             ELSE 0::float
@@ -2654,11 +2660,13 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         COALESCE(tx."quantity", 0)::int AS "quantity",
         COALESCE(o."totalQuantity", tx."quantity", 0)::int AS "totalOrderQuantity",
         CASE
+          WHEN tx."type" = 'ADJUSTMENT' THEN COALESCE(tx."weight", 0)::float
           WHEN COALESCE(tx."weight", 0) > 0 THEN tx."weight"::float
           WHEN COALESCE(o."totalQuantity", 0) > 0 THEN (COALESCE(o."totalWeight", 0)::float * COALESCE(tx."quantity", 0)::float / o."totalQuantity"::float)
           ELSE 0::float
         END AS "effWeightKg",
         CASE
+          WHEN tx."type" = 'ADJUSTMENT' THEN COALESCE(tx."volume", 0)::float
           WHEN COALESCE(tx."volume", 0) > 0 THEN tx."volume"::float
           WHEN COALESCE(o."totalQuantity", 0) > 0 THEN (COALESCE(o."totalVolume", 0)::float * COALESCE(tx."quantity", 0)::float / o."totalQuantity"::float)
           ELSE 0::float
@@ -2961,11 +2969,13 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
             || '::' || COALESCE(tx."hubId", o."originHubId", o."currentHubId", 0)::text AS "tripHubKey",
           COALESCE(tx."quantity", 0)::int AS "qty",
           CASE
+            WHEN tx."type" = 'ADJUSTMENT' THEN COALESCE(tx."weight", 0)::float
             WHEN COALESCE(tx."weight", 0) > 0 THEN tx."weight"::float
             WHEN COALESCE(o."totalQuantity", 0) > 0 THEN (COALESCE(o."totalWeight", 0)::float * COALESCE(tx."quantity", 0)::float / o."totalQuantity"::float)
             ELSE 0::float
           END AS "effWeightKg",
           CASE
+            WHEN tx."type" = 'ADJUSTMENT' THEN COALESCE(tx."volume", 0)::float
             WHEN COALESCE(tx."volume", 0) > 0 THEN tx."volume"::float
             WHEN COALESCE(o."totalQuantity", 0) > 0 THEN (COALESCE(o."totalVolume", 0)::float * COALESCE(tx."quantity", 0)::float / o."totalQuantity"::float)
             ELSE 0::float
@@ -3302,19 +3312,65 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         o."totalWeight",
         o."totalVolume",
         stock."hubId" AS "currentHubId",
-        stock."hubStock"
+        stock."hubStock",
+        stock."hubWeight",
+        stock."hubVolume"
       FROM "order" o
       JOIN LATERAL (
         SELECT tx."hubId",
                SUM(CASE WHEN tx.type = 'INBOUND' THEN tx.quantity
+                        WHEN tx.type = 'ADJUSTMENT' THEN tx.quantity
                         WHEN tx.type IN ('OUTBOUND', 'TRANSFER') THEN -tx.quantity
-                        ELSE 0 END)::int AS "hubStock"
+                        ELSE 0 END)::int AS "hubStock",
+               SUM(CASE
+                     WHEN tx.type = 'ADJUSTMENT' THEN
+                       COALESCE(tx."weight"::float, 0)
+                     WHEN tx.type = 'INBOUND' THEN
+                       COALESCE(
+                         tx."weight"::float,
+                         CASE WHEN COALESCE(o."totalQuantity", 0) > 0
+                           THEN o."totalWeight"::float * tx.quantity::float / o."totalQuantity"::float
+                           ELSE 0
+                         END
+                       )
+                     WHEN tx.type IN ('OUTBOUND', 'TRANSFER') THEN
+                       -COALESCE(
+                         tx."weight"::float,
+                         CASE WHEN COALESCE(o."totalQuantity", 0) > 0
+                           THEN o."totalWeight"::float * tx.quantity::float / o."totalQuantity"::float
+                           ELSE 0
+                         END
+                       )
+                     ELSE 0
+                   END) AS "hubWeight",
+               SUM(CASE
+                     WHEN tx.type = 'ADJUSTMENT' THEN
+                       COALESCE(tx."volume"::float, 0)
+                     WHEN tx.type = 'INBOUND' THEN
+                       COALESCE(
+                         tx."volume"::float,
+                         CASE WHEN COALESCE(o."totalQuantity", 0) > 0
+                           THEN o."totalVolume"::float * tx.quantity::float / o."totalQuantity"::float
+                           ELSE 0
+                         END
+                       )
+                     WHEN tx.type IN ('OUTBOUND', 'TRANSFER') THEN
+                       -COALESCE(
+                         tx."volume"::float,
+                         CASE WHEN COALESCE(o."totalQuantity", 0) > 0
+                           THEN o."totalVolume"::float * tx.quantity::float / o."totalQuantity"::float
+                           ELSE 0
+                         END
+                       )
+                     ELSE 0
+                   END) AS "hubVolume"
         FROM "order_inventory_transaction" tx
         WHERE tx."orderId" = o.id
           AND tx."deletedAt" IS NULL
               AND tx."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
         GROUP BY tx."hubId"
         HAVING SUM(CASE WHEN tx.type = 'INBOUND' THEN tx.quantity
+                        WHEN tx.type = 'ADJUSTMENT' THEN tx.quantity
                         WHEN tx.type IN ('OUTBOUND', 'TRANSFER') THEN -tx.quantity
                         ELSE 0 END) > 0
       ) stock ON TRUE
@@ -3389,6 +3445,7 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
                   AND stock_tx."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
                 GROUP BY stock_tx."orderId", stock_tx."hubId"
                 HAVING SUM(CASE WHEN stock_tx.type = 'INBOUND' THEN stock_tx.quantity
+                                WHEN stock_tx.type = 'ADJUSTMENT' THEN stock_tx.quantity
                                 WHEN stock_tx.type IN ('OUTBOUND', 'TRANSFER') THEN -stock_tx.quantity
                                 ELSE 0 END) > 0
               ))
@@ -3510,12 +3567,15 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         hubRegionMap.get(`${hId}:::${RegionEnum.NA}`);
       if (!target) continue;
 
-      const totalQty = Number(ord.totalQuantity) || 1;
       const hubStock = Number(ord.hubStock) || 0;
-      const ratio = totalQty > 0 ? hubStock / totalQty : 1;
+      const hubWeight = Number(ord.hubWeight) || 0;
+      const hubVolume = Number(ord.hubVolume) || 0;
 
-      target.onhandWeightKg += (Number(ord.totalWeight) || 0) * ratio;
-      target.onhandVolumeCbm += (Number(ord.totalVolume) || 0) * ratio;
+      // Use ledger-level weight/volume first. The SQL fallback allocates only
+      // transactions whose own metric is missing, preserving the historical
+      // snapshot while matching the warehouse-order remaining metrics.
+      target.onhandWeightKg += Math.max(0, hubWeight);
+      target.onhandVolumeCbm += Math.max(0, hubVolume);
       target.onhandPackageCount += hubStock;
       if (ord.orderCode) target.onhandOrderCodes.add(String(ord.orderCode));
     }
