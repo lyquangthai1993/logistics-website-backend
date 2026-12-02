@@ -397,12 +397,12 @@ export class OperationalLedgerService {
 
   /** Signed inventory weight currently held at the viewer hub. */
   hubWeightSql(): string {
-    return `COALESCE((SELECT SUM(CASE WHEN hwt."type" = 'ADJUSTMENT' THEN COALESCE(hwt."weight", 0) WHEN hwt."type" = 'INBOUND' THEN COALESCE(hwt."weight", CASE WHEN COALESCE(order."totalQuantity", 0) > 0 THEN order."totalWeight"::float * hwt."quantity"::float / order."totalQuantity"::float ELSE 0 END) WHEN hwt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hwt."weight", CASE WHEN COALESCE(order."totalQuantity", 0) > 0 THEN order."totalWeight"::float * hwt."quantity"::float / order."totalQuantity"::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hwt WHERE hwt."orderId" = order.id AND hwt."hubId" = :userHubId AND hwt."deletedAt" IS NULL), 0)`;
+    return `COALESCE((SELECT SUM(CASE WHEN hwt."type" = 'ADJUSTMENT' THEN COALESCE(hwt."weight", 0) WHEN hwt."type" = 'INBOUND' THEN COALESCE(hwt."weight", CASE WHEN COALESCE(order.totalQuantity, 0) > 0 THEN order.totalWeight::float * hwt."quantity"::float / order.totalQuantity::float ELSE 0 END) WHEN hwt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hwt."weight", CASE WHEN COALESCE(order.totalQuantity, 0) > 0 THEN order.totalWeight::float * hwt."quantity"::float / order.totalQuantity::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hwt WHERE hwt."orderId" = order.id AND hwt."hubId" = :userHubId AND hwt."deletedAt" IS NULL), 0)`;
   }
 
   /** Signed inventory volume currently held at the viewer hub. */
   hubVolumeSql(): string {
-    return `COALESCE((SELECT SUM(CASE WHEN hvt."type" = 'ADJUSTMENT' THEN COALESCE(hvt."volume", 0) WHEN hvt."type" = 'INBOUND' THEN COALESCE(hvt."volume", CASE WHEN COALESCE(order."totalQuantity", 0) > 0 THEN order."totalVolume"::float * hvt."quantity"::float / order."totalQuantity"::float ELSE 0 END) WHEN hvt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hvt."volume", CASE WHEN COALESCE(order."totalQuantity", 0) > 0 THEN order."totalVolume"::float * hvt."quantity"::float / order."totalQuantity"::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hvt WHERE hvt."orderId" = order.id AND hvt."hubId" = :userHubId AND hvt."deletedAt" IS NULL), 0)`;
+    return `COALESCE((SELECT SUM(CASE WHEN hvt."type" = 'ADJUSTMENT' THEN COALESCE(hvt."volume", 0) WHEN hvt."type" = 'INBOUND' THEN COALESCE(hvt."volume", CASE WHEN COALESCE(order.totalQuantity, 0) > 0 THEN order.totalVolume::float * hvt."quantity"::float / order.totalQuantity::float ELSE 0 END) WHEN hvt."type" IN ('OUTBOUND', 'TRANSFER') THEN -COALESCE(hvt."volume", CASE WHEN COALESCE(order.totalQuantity, 0) > 0 THEN order.totalVolume::float * hvt."quantity"::float / order.totalQuantity::float ELSE 0 END) ELSE 0 END) FROM "order_inventory_transaction" hvt WHERE hvt."orderId" = order.id AND hvt."hubId" = :userHubId AND hvt."deletedAt" IS NULL), 0)`;
   }
 
   /**
