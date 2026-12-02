@@ -866,6 +866,44 @@ export class WarehouseService {
         ? txs.filter((t) => !t.hubId || Number(t.hubId) === Number(userHubId))
         : txs;
 
+      // Match the regional snapshot allocation: use transaction metrics when
+      // present, otherwise allocate missing inbound/outbound metrics by quantity.
+      const fallbackMetric = (tx: any, field: 'weight' | 'volume') => {
+        if (tx[field] !== null && tx[field] !== undefined) {
+          return Number(tx[field]) || 0;
+        }
+        if (
+          tx.type !== InventoryTransactionType.INBOUND &&
+          tx.type !== InventoryTransactionType.OUTBOUND &&
+          tx.type !== InventoryTransactionType.TRANSFER
+        ) {
+          return 0;
+        }
+        const total = Number(item.totalQuantity) || 0;
+        if (total <= 0) return 0;
+        const orderMetric =
+          Number(field === 'weight' ? item.totalWeight : item.totalVolume) || 0;
+        return (orderMetric * (Number(tx.quantity) || 0)) / total;
+      };
+      const signedHubMetric = (field: 'weight' | 'volume') =>
+        hubTxs
+          .filter((t) => !t.deletedAt)
+          .reduce((sum, t) => {
+            const metric = fallbackMetric(t, field);
+            return (
+              sum +
+              (t.type === InventoryTransactionType.OUTBOUND ||
+              t.type === InventoryTransactionType.TRANSFER
+                ? -metric
+                : t.type === InventoryTransactionType.INBOUND ||
+                    t.type === InventoryTransactionType.ADJUSTMENT
+                  ? metric
+                  : 0)
+            );
+          }, 0);
+      const ledgerHubWeight = Math.round(signedHubMetric('weight') * 1000) / 1000;
+      const ledgerHubVolume = Math.round(signedHubMetric('volume') * 1000) / 1000;
+
       const inboundTxs = hubTxs
         .filter((t) => t.type === InventoryTransactionType.INBOUND)
         .sort(
@@ -1109,7 +1147,7 @@ export class WarehouseService {
         availQtyForMetrics <= 0
           ? 0
           : view?.hubWeight !== undefined
-            ? Math.max(0, round3Metric(Number(view.hubWeight) || 0))
+            ? Math.max(0, ledgerHubWeight)
             : Math.max(
                 0,
                 round3Metric(
@@ -1120,7 +1158,7 @@ export class WarehouseService {
         availQtyForMetrics <= 0
           ? 0
           : view?.hubVolume !== undefined
-            ? Math.max(0, round3Metric(Number(view.hubVolume) || 0))
+            ? Math.max(0, ledgerHubVolume)
             : Math.max(
                 0,
                 round3Metric(baseTotalVolume - exportedVolume - pendingOutVolume),
@@ -1136,8 +1174,8 @@ export class WarehouseService {
         pendingOutboundVolume: pendingOutVolume,
         remainingWeight,
         remainingVolume,
-        hubWeight: view?.hubWeight,
-        hubVolume: view?.hubVolume,
+        hubWeight: view ? ledgerHubWeight : undefined,
+        hubVolume: view ? ledgerHubVolume : undefined,
         pickupAddress: pickupAddr || item.originHubEntity?.name || '',
         deliveryAddress:
           deliveryAddr ||
