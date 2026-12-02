@@ -56,6 +56,7 @@ import { RedisCacheService } from '../redis/redis-cache.service';
 import { WarehouseHubOrderSummaryEntity } from './infrastructure/persistence/relational/entities/warehouse-hub-order-summary.entity';
 import { ProvinceReferenceService } from '../provinces/province-reference.service';
 import { formatInboundTripReceiveDate } from './utils/inbound-trip-date';
+import { resolveOutboundTripDate } from './utils/outbound-trip-date';
 
 export interface WarehouseOrdersResult {
   data: Array<
@@ -4076,9 +4077,7 @@ export class WarehouseService {
         originHubId,
         manager,
       );
-      const dispatchDate = new Date().toLocaleDateString('sv-SE', {
-        timeZone: 'Asia/Ho_Chi_Minh',
-      });
+      const dispatchDate = resolveOutboundTripDate(dto.dispatchDate);
 
       let createdTrip: TripEntity | undefined;
       const itemExportQtyMap = new Map<number, number>();
@@ -4511,9 +4510,7 @@ export class WarehouseService {
       const actingOriginId =
         userHubId ?? orders[0].currentHubId ?? orders[0].originHubId ?? null;
       const isTransferMode = dto.mode === OutboundMode.TRANSFER;
-      const dispatchDate = new Date().toLocaleDateString('sv-SE', {
-        timeZone: 'Asia/Ho_Chi_Minh',
-      });
+      const dispatchDate = resolveOutboundTripDate(dto.dispatchDate);
 
       const pendingInboundMap =
         await this.ledgerService.getBatchPendingInboundAllocations(
@@ -5771,7 +5768,7 @@ export class WarehouseService {
           ? confirmedAt || row.dispatchedAt || tripRecord?.pickupDate
           : row.status === 'DELETED'
             ? deletedAt || updatedAt || tripRecord?.pickupDate
-            : updatedAt || row.dispatchedAt || tripRecord?.pickupDate;
+            : tripRecord?.pickupDate || updatedAt || row.dispatchedAt;
       const formattedDispatchDate = rawDispatchDate
         ? new Date(rawDispatchDate).toLocaleDateString('sv-SE', {
             timeZone: 'Asia/Ho_Chi_Minh',
