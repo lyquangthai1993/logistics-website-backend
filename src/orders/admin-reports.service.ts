@@ -3313,8 +3313,14 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         o."totalVolume",
         stock."hubId" AS "currentHubId",
         stock."hubStock",
-        stock."hubWeight",
-        stock."hubVolume"
+        CASE
+          WHEN stock."hubStock" - pending."pendingQty" <= 0 THEN 0
+          ELSE stock."hubWeight"
+        END AS "hubWeight",
+        CASE
+          WHEN stock."hubStock" - pending."pendingQty" <= 0 THEN 0
+          ELSE stock."hubVolume"
+        END AS "hubVolume"
       FROM "order" o
       JOIN LATERAL (
         SELECT tx."hubId",
@@ -3374,6 +3380,15 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
                         WHEN tx.type IN ('OUTBOUND', 'TRANSFER') THEN -tx.quantity
                         ELSE 0 END) > 0
       ) stock ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(t."quantityAllocated"), 0)::int AS "pendingQty"
+        FROM "trip" t
+        WHERE t."orderId" = o.id
+          AND t."originHubId" = stock."hubId"
+          AND t.status = 'PENDING'
+          AND t.type IN ('OUTBOUND', 'TRANSFER')
+          AND t."deletedAt" IS NULL
+      ) pending ON TRUE
       JOIN "hub" report_hub ON report_hub.id = stock."hubId"
       WHERE o."deletedAt" IS NULL
         AND report_hub.level = 1
