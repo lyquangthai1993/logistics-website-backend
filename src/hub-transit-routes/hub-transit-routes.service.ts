@@ -25,6 +25,8 @@ export class HubTransitRoutesService {
       .createQueryBuilder('route')
       .leftJoinAndSelect('route.originHub', 'originHub')
       .leftJoinAndSelect('route.destinationHub', 'destinationHub')
+      .where('originHub.level = :level', { level: 1 })
+      .andWhere('destinationHub.level = :level', { level: 1 })
       .orderBy('originHub.name', 'ASC')
       .addOrderBy('destinationHub.name', 'ASC')
       .getMany();
@@ -63,6 +65,13 @@ export class HubTransitRoutesService {
     return this.routeRepository.save(route);
   }
 
+  async remove(id: number): Promise<void> {
+    const result = await this.routeRepository.delete(id);
+    if (!result.affected) {
+      throw new NotFoundException('Không tìm thấy cấu hình tuyến vận chuyển.');
+    }
+  }
+
   private async validateHubs(originHubId: number, destinationHubId: number) {
     if (originHubId === destinationHubId) {
       throw new UnprocessableEntityException(
@@ -79,6 +88,11 @@ export class HubTransitRoutesService {
     if (new Set(hubs.map((hub) => hub.id)).size !== 2) {
       throw new UnprocessableEntityException(
         'Vui lòng chọn hai Hub đang hoạt động.',
+      );
+    }
+    if (hubs.some((hub) => hub.level !== 1)) {
+      throw new UnprocessableEntityException(
+        'Cấu hình thời gian vận chuyển chỉ áp dụng giữa các Hub cấp 1.',
       );
     }
   }

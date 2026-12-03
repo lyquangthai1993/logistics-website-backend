@@ -4516,6 +4516,14 @@ export class WarehouseService {
            AND "destinationHubId" = $2
            AND "isActive" = TRUE
            AND "deletedAt" IS NULL
+           AND EXISTS (
+             SELECT 1 FROM "hub" origin_hub
+             WHERE origin_hub.id = $1 AND origin_hub.level = 1
+           )
+           AND EXISTS (
+             SELECT 1 FROM "hub" destination_hub
+             WHERE destination_hub.id = $2 AND destination_hub.level = 1
+           )
          LIMIT 1`,
         [originHubId, Number(stop.hubId)],
       );
