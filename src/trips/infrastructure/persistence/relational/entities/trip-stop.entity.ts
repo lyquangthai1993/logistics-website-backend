@@ -72,6 +72,10 @@ export class TripStopEntity extends AbstractBaseEntity {
   @Column({ type: 'timestamp', nullable: true })
   processedAt: Date | null;
 
+  /** Snapshot ETA calculated at source dispatch; actual receiving remains processedAt. */
+  @Column({ type: 'date', nullable: true })
+  estimatedArrivalDate: string | null;
+
   @Column({ type: 'int', nullable: true })
   processedByUserId: number | null;
 }
