@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -11,7 +12,12 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Roles } from '../roles/roles.decorator';
 import { RoleCode } from '../roles/roles.enum';
 import { RolesGuard } from '../roles/roles.guard';
@@ -50,5 +56,12 @@ export class HubTransitRoutesController {
     @Body() dto: UpdateHubTransitRouteConfigDto,
   ): Promise<HubTransitRouteConfigEntity> {
     return this.routesService.update(id, dto);
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiNoContentResponse({ description: 'Đã xóa cấu hình tuyến vận chuyển.' })
+  async remove(@Param('id', ParseIntPipe) id: number): Promise<void> {
+    await this.routesService.remove(id);
   }
 }
