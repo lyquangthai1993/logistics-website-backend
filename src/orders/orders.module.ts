@@ -26,6 +26,7 @@ import { OperationalLedgerService } from './operational-ledger.service';
 import { AdminReportsController } from './admin-reports.controller';
 import { AdminReportsService } from './admin-reports.service';
 import { ProvincesModule } from '../provinces/provinces.module';
+import { HubTransitRouteConfigEntity } from '../hub-transit-routes/infrastructure/persistence/relational/entities/hub-transit-route-config.entity';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { ProvincesModule } from '../provinces/provinces.module';
       OrderCodeCounterEntity,
       UserEntity,
       HubEntity,
+      HubTransitRouteConfigEntity,
       TripEntity,
       TripStopEntity,
       OrderInventoryTransactionEntity,

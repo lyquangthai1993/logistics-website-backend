@@ -57,6 +57,7 @@ import { WarehouseHubOrderSummaryEntity } from './infrastructure/persistence/rel
 import { ProvinceReferenceService } from '../provinces/province-reference.service';
 import { formatInboundTripReceiveDate } from './utils/inbound-trip-date';
 import { resolveOutboundTripDate } from './utils/outbound-trip-date';
+import { addTransitDays } from '../trips/utils/add-transit-days';
 
 export interface WarehouseOrdersResult {
   data: Array<
@@ -4415,6 +4416,12 @@ export class WarehouseService {
             manager,
           );
         }
+        await this.snapshotTransferTripEtas(
+          manager,
+          tripCode,
+          originHubId,
+          dispatchDate,
+        );
       }
 
       for (const ord of saved) {
@@ -4472,6 +4479,63 @@ export class WarehouseService {
     void this.redisCacheService.delByPattern('orders:stats:*');
     void this.redisCacheService.delByPattern('trips:stats:*');
     return result;
+  }
+
+  private async snapshotTransferTripEtas(
+    manager: EntityManager,
+    tripCode: string,
+    originHubId: number | null,
+    dispatchDate: string,
+  ): Promise<void> {
+    if (!originHubId) return;
+    const stops = await manager.query<
+      Array<{ id: number; hubId: number; stopType: string; stopSequence: number }>
+    >(
+      `SELECT id, "hubId", "stopType", "stopSequence"
+       FROM "trip_stop"
+       WHERE "tripCode" = $1 AND "deletedAt" IS NULL
+       ORDER BY "stopSequence" ASC, id ASC`,
+      [tripCode],
+    );
+    const originIndex = stops.findIndex(
+      (stop) => Number(stop.hubId) === originHubId && stop.stopType === 'ORIGIN',
+    );
+    const downstreamStops = stops.filter(
+      (stop, index) =>
+        stop.stopType !== 'ORIGIN' &&
+        (originIndex < 0 || index > originIndex),
+    );
+
+    for (const stop of downstreamStops) {
+      const configs = await manager.query<
+        Array<{ transitDays: number }>
+      >(
+        `SELECT "transitDays"
+         FROM "hub_transit_route_config"
+         WHERE "originHubId" = $1
+           AND "destinationHubId" = $2
+           AND "isActive" = TRUE
+           AND "deletedAt" IS NULL
+         LIMIT 1`,
+        [originHubId, Number(stop.hubId)],
+      );
+      const legDays = Number(configs[0]?.transitDays);
+      if (!Number.isInteger(legDays) || legDays < 1) continue;
+
+      const estimatedArrivalDate = addTransitDays(
+        dispatchDate,
+        legDays,
+      );
+      if (!estimatedArrivalDate) continue;
+
+      await manager.query(
+        `UPDATE "trip_stop"
+         SET "estimatedArrivalDate" = COALESCE("estimatedArrivalDate", $2::date),
+             "updatedAt" = NOW()
+         WHERE id = $1 AND "deletedAt" IS NULL`,
+        [Number(stop.id), estimatedArrivalDate],
+      );
+    }
   }
 
   /**
@@ -6071,6 +6135,7 @@ export class WarehouseService {
               ts."stopType",
               ts."hubId",
               ts."processedAt",
+              TO_CHAR(ts."estimatedArrivalDate", 'YYYY-MM-DD') AS "estimatedArrivalDate",
               ts."updatedAt",
               ts."deletedAt",
               ts."processedByUserId",
@@ -6467,6 +6532,9 @@ export class WarehouseService {
         driverName: r.driverName || '',
         pickupDate: r.pickupDate || null,
         receiveDate: receiveDateStr,
+        estimatedArrivalDate: r.estimatedArrivalDate
+          ? String(r.estimatedArrivalDate).slice(0, 10)
+          : null,
         createdAt: firstTripRow?.createdAt || r.createdAt || null,
         updatedAt: confirmedAt || r.deletedAt || r.updatedAt || r.createdAt,
         confirmedAt,
