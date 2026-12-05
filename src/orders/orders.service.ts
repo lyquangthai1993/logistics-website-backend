@@ -507,6 +507,16 @@ export class OrdersService {
     id: number,
     updateOrderDto: UpdateOrderDto,
   ): Promise<OrderEntity> {
+    if (
+      updateOrderDto.province !== undefined &&
+      (typeof updateOrderDto.province !== 'string' ||
+        !updateOrderDto.province.trim())
+    ) {
+      throw new UnprocessableEntityException(
+        'Tỉnh/Thành phố không được để trống',
+      );
+    }
+
     const order = await this.findOne(id);
 
     // ── Master Contract Immutability Guard ──
@@ -602,6 +612,14 @@ export class OrdersService {
     if (!auditReason) {
       throw new UnprocessableEntityException(
         'Vui lòng nhập lý do điều chỉnh hợp đồng gốc.',
+      );
+    }
+    if (
+      dto.province !== undefined &&
+      (typeof dto.province !== 'string' || !dto.province.trim())
+    ) {
+      throw new UnprocessableEntityException(
+        'Tỉnh/Thành phố không được để trống',
       );
     }
 
