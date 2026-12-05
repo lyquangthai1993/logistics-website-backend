@@ -1,4 +1,9 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { TripEntity } from './infrastructure/persistence/relational/entities/trip.entity';
@@ -85,6 +90,7 @@ export class TripsService {
         `Order with ID ${createTripDto.orderId} not found`,
       );
     }
+    this.assertOrderProvince(order);
 
     const isTransfer = !!(
       order.originHubId &&
@@ -117,6 +123,7 @@ export class TripsService {
     if (!order) {
       throw new NotFoundException(`Order with ID ${dto.orderId} not found`);
     }
+    this.assertOrderProvince(order);
 
     // Xóa các chuyến pending cũ nếu phân bổ lại
     await this.tripRepository.delete({
@@ -159,6 +166,14 @@ export class TripsService {
     }
 
     return createdTrips;
+  }
+
+  private assertOrderProvince(order: OrderEntity): void {
+    if (typeof order.province !== 'string' || !order.province.trim()) {
+      throw new BadRequestException(
+        `Đơn ${order.orderCode || order.id}: Tỉnh/Thành phố không được để trống`,
+      );
+    }
   }
 
   async confirm(id: number): Promise<TripEntity> {

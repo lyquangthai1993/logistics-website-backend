@@ -3372,6 +3372,11 @@ export class WarehouseService {
 
           // Operational fields remain editable on all pending trips
           if (row.province !== undefined) {
+            if (typeof row.province !== 'string' || !row.province.trim()) {
+              throw new UnprocessableEntityException(
+                'Tỉnh/Thành phố không được để trống',
+              );
+            }
             found.province = row.province?.trim() || null;
           }
           if (row.accompanyingDocs !== undefined) {
@@ -3406,6 +3411,11 @@ export class WarehouseService {
           }
 
           const initQty = Number(row.totalQuantity) || 1;
+          if (typeof row.province !== 'string' || !row.province.trim()) {
+            throw new UnprocessableEntityException(
+              'Tỉnh/Thành phố không được để trống',
+            );
+          }
           const newOrder = orderRepo.create({
             orderCode: newOrderCode,
             goodsDescription: (
@@ -4619,6 +4629,17 @@ export class WarehouseService {
       });
       if (rawOrders.length === 0) {
         throw new NotFoundException('Không tìm thấy đơn hàng nào để lưu nháp');
+      }
+
+      if (!dto.items?.length) {
+        const missingProvince = rawOrders.find(
+          (order) => !order.province || !order.province.trim(),
+        );
+        if (missingProvince) {
+          throw new BadRequestException(
+            `Đơn ${missingProvince.orderCode}: Tỉnh/Thành phố không được để trống`,
+          );
+        }
       }
 
       const draftCode = normalizeTripCode(dto.draftTripCode);
@@ -7664,6 +7685,15 @@ export class WarehouseService {
       if (orders.length === 0) {
         throw new BadRequestException(
           'Không tìm thấy đơn hàng nào hợp lệ trong danh sách đã chọn',
+        );
+      }
+
+      const missingProvince = orders.find(
+        (order) => !order.province || !order.province.trim(),
+      );
+      if (missingProvince) {
+        throw new BadRequestException(
+          `Đơn ${missingProvince.orderCode}: Tỉnh/Thành phố không được để trống`,
         );
       }
 
