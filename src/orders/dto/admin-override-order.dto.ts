@@ -10,6 +10,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 
 /**
  * SUPER_ADMIN-only override of the immutable Master Contract.
@@ -75,6 +76,8 @@ export class AdminOverrideOrderDto {
 
   @ApiPropertyOptional({ example: 'Gửi kho' })
   @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsNotEmpty({ message: 'Tỉnh/Thành phố không được để trống' })
   @IsString()
   province?: string;
 
