@@ -10,6 +10,7 @@ describe('HubsService', () => {
   let service: HubsService;
   let hubRepo: jest.Mocked<Repository<HubEntity>>;
   let vehicleRepo: jest.Mocked<Repository<VehicleEntity>>;
+  let mockQueryBuilder: { andWhere: jest.Mock };
 
   const mockHub: HubEntity = {
     id: 1,
@@ -30,11 +31,13 @@ describe('HubsService', () => {
     const mockQb = {
       leftJoinAndSelect: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       skip: jest.fn().mockReturnThis(),
       take: jest.fn().mockReturnThis(),
       getManyAndCount: jest.fn().mockResolvedValue([[mockHub], 1]),
     };
+    mockQueryBuilder = mockQb;
 
     const mockHubRepo = {
       create: jest.fn().mockImplementation((dto) => ({ ...dto, id: 1 })),
@@ -70,6 +73,17 @@ describe('HubsService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('findAll', () => {
+    it('should filter hubs by report availability when requested', async () => {
+      await service.findAll({ availableReport: true });
+
+      expect(mockQueryBuilder.andWhere).toHaveBeenCalledWith(
+        'hub.availableReport = :availableReport',
+        { availableReport: true },
+      );
+    });
   });
 
   describe('create', () => {
