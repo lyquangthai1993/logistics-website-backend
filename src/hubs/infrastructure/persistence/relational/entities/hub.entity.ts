@@ -53,6 +53,14 @@ export class HubEntity extends AbstractBaseEntity {
   @Column({ type: Boolean, nullable: false, default: true })
   isActive: boolean;
 
+  @Column({
+    name: 'available_report',
+    type: Boolean,
+    nullable: false,
+    default: false,
+  })
+  availableReport: boolean;
+
   @OneToMany(() => VehicleEntity, (vehicle) => vehicle.hub)
   vehicles: Relation<VehicleEntity[]>;
 }

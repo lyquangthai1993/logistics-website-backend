@@ -99,6 +99,12 @@ export class HubsService {
       qb.andWhere('hub.level = :level', { level: Number(query.level) });
     }
 
+    if (query.availableReport !== undefined) {
+      qb.andWhere('hub.availableReport = :availableReport', {
+        availableReport: query.availableReport,
+      });
+    }
+
     const rawSearch = query.search?.trim() || query.name?.trim();
     if (rawSearch) {
       const search = `%${rawSearch}%`;
