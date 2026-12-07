@@ -40,20 +40,70 @@ export class UsersDocumentRepository implements UserRepository {
       };
     }
 
-    const userObjects = await this.usersModel
-      .find(where)
-      .sort(
-        sortOptions?.reduce(
-          (accumulator, sort) => ({
-            ...accumulator,
-            [sort.orderBy === 'id' ? '_id' : sort.orderBy]:
-              sort.order.toUpperCase() === 'ASC' ? 1 : -1,
-          }),
-          {},
-        ),
-      )
-      .skip((paginationOptions.page - 1) * paginationOptions.limit)
-      .limit(paginationOptions.limit);
+    const sortFields: Record<string, string> = {
+      id: '_id',
+      username: 'username',
+      email: 'email',
+      firstName: 'firstName',
+      lastName: 'lastName',
+      createdAt: 'createdAt',
+      updatedAt: 'updatedAt',
+      name: '__displayName',
+      status: 'status.name',
+    };
+    const sort: Record<string, 1 | -1> = {};
+    for (const option of sortOptions ?? []) {
+      const field = sortFields[option.orderBy];
+      if (field) sort[field] = option.order.toUpperCase() === 'DESC' ? -1 : 1;
+    }
+
+    const userObjects = await this.usersModel.aggregate([
+      { $match: where },
+      {
+        $addFields: {
+          __displayName: {
+            $ifNull: [
+              {
+                $cond: [
+                  {
+                    $ne: [
+                      {
+                        $trim: {
+                          input: {
+                            $concat: [
+                              { $ifNull: ['$firstName', ''] },
+                              ' ',
+                              { $ifNull: ['$lastName', ''] },
+                            ],
+                          },
+                        },
+                      },
+                      '',
+                    ],
+                  },
+                  {
+                    $trim: {
+                      input: {
+                        $concat: [
+                          { $ifNull: ['$firstName', ''] },
+                          ' ',
+                          { $ifNull: ['$lastName', ''] },
+                        ],
+                      },
+                    },
+                  },
+                  { $ifNull: ['$username', { $ifNull: ['$email', ''] }] },
+                ],
+              },
+              '',
+            ],
+          },
+        },
+      },
+      ...(Object.keys(sort).length ? [{ $sort: sort }] : []),
+      { $skip: (paginationOptions.page - 1) * paginationOptions.limit },
+      { $limit: paginationOptions.limit },
+    ]);
 
     return userObjects.map((userObject) => UserMapper.toDomain(userObject));
   }

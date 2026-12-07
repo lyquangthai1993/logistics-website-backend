@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsNumber,
   IsOptional,
+  IsIn,
   IsString,
   ValidateNested,
 } from 'class-validator';
@@ -21,10 +22,23 @@ export class SortUserDto {
   @ApiProperty()
   @Type(() => String)
   @IsString()
+  @IsIn([
+    'id',
+    'username',
+    'email',
+    'firstName',
+    'lastName',
+    'createdAt',
+    'updatedAt',
+    'name',
+    'status',
+  ])
   orderBy: keyof User;
 
   @ApiProperty()
   @IsString()
+  @Transform(({ value }) => String(value).toUpperCase())
+  @IsIn(['ASC', 'DESC'])
   order: string;
 }
 
