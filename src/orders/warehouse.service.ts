@@ -4528,6 +4528,29 @@ export class WarehouseService {
     return lines;
   }
 
+  private async assertTransferTripDeletePermission(
+    manager: EntityManager,
+    tripCode: string,
+    user: UserEntity,
+    userHubId: number | null,
+  ): Promise<void> {
+    if (user?.role?.id === RoleEnum.SUPER_ADMIN) return;
+
+    const transferTrips = await manager.query(
+      `SELECT "originHubId" FROM "trip"
+       WHERE "tripCode" = $1 AND "type" = 'TRANSFER'
+       LIMIT 1 FOR UPDATE`,
+      [tripCode],
+    );
+    const originHubId = transferTrips[0]?.originHubId;
+    if (
+      transferTrips.length > 0 &&
+      (!userHubId || Number(originHubId) !== userHubId)
+    ) {
+      throw new ForbiddenException('trip luân chuyển, không được xóa');
+    }
+  }
+
   /**
    * Save an outbound note as a draft trip ("Chờ xử lý").
    * - Allocates (or keeps, when `draftTripCode` is given) one SD trip code.
@@ -4845,6 +4868,12 @@ export class WarehouseService {
     }
     const userHubId = (await this.resolveUserHubId(user)) ?? null;
     await this.dataSource.transaction(async (manager) => {
+      await this.assertTransferTripDeletePermission(
+        manager,
+        tripCode,
+        user,
+        userHubId,
+      );
       const droppedLines = await this.discardOutboundDraftLines(
         manager,
         tripCode,
@@ -4925,6 +4954,12 @@ export class WarehouseService {
     }
 
     await this.dataSource.transaction(async (manager) => {
+      await this.assertTransferTripDeletePermission(
+        manager,
+        tripCode,
+        user,
+        userHubId,
+      );
       // Truy vấn danh sách các dòng chuyến xe nháp trước khi xóa
       const tripLinesToCancel = await manager.query(
         `SELECT t.id, t."orderId", t."quantityAllocated", o."orderCode", o."status" as "orderStatus"
