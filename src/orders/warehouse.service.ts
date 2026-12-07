@@ -1119,23 +1119,24 @@ export class WarehouseService {
       const pendingOutVolume = round3Metric(
         (view as any)?.pendingOutboundVolume ?? 0,
       );
-      const availQtyForMetrics =
-        view &&
-        view.effectiveHubStock !== null &&
-        view.effectiveHubStock !== undefined
-          ? Number(view.effectiveHubStock)
+      // A pending outbound draft reserves dispatch capacity; it does not reduce
+      // the physical stock recorded by the inventory ledger. Use on-hand
+      // quantity for the weight/volume shown in warehouse order summaries.
+      const onHandQtyForMetrics =
+        view?.hubStock !== null && view?.hubStock !== undefined
+          ? Number(view.hubStock)
           : effectiveStock !== null && effectiveStock !== undefined
             ? Number(effectiveStock)
             : Number(item.totalQuantity) || 0;
       const remainingWeight =
-        availQtyForMetrics <= 0
+        onHandQtyForMetrics <= 0
           ? 0
           : Math.max(
               0,
               round3Metric(baseTotalWeight - exportedWeight - pendingOutWeight),
             );
       const remainingVolume =
-        availQtyForMetrics <= 0
+        onHandQtyForMetrics <= 0
           ? 0
           : Math.max(
               0,
@@ -1543,12 +1544,14 @@ export class WarehouseService {
     const groupPendingOutVolume = round3(
       sum((it) => it.pendingOutboundVolume || 0),
     );
-    const groupAvailStock =
-      effectiveHubStock !== null && effectiveHubStock !== undefined
-        ? effectiveHubStock
-        : effectiveRemaining;
+    // Pending outbound drafts reserve stock for dispatch, but do not remove it
+    // from the physical warehouse ledger. Keep on-hand weight/volume tied to
+    // ledger stock; expose reservations separately through effectiveHubStock
+    // and the pending outbound fields above.
+    const hasPhysicalHubStock =
+      (normalizedHubStock ?? effectiveRemaining) > 0;
     const groupRemainingWeight =
-      groupAvailStock <= 0
+      !hasPhysicalHubStock
         ? 0
         : Math.max(
             0,
@@ -1557,7 +1560,7 @@ export class WarehouseService {
             ),
           );
     const groupRemainingVolume =
-      groupAvailStock <= 0
+      !hasPhysicalHubStock
         ? 0
         : Math.max(
             0,
