@@ -503,6 +503,8 @@ export class WarehouseService {
       toDate?: string;
       /** Comma-separated order ids (e.g. refresh metrics of rows already on a note). */
       ids?: string;
+      /** Exact order codes for a lightweight outbound selection lookup. */
+      lookupCodes?: string;
       /** `orderCode`: one row per order code with aggregated metrics (Đơn hàng kho). */
       groupBy?: string;
       /** Export mode flag: bypasses the 100-row pagination limit to extract all stored orders. */
@@ -538,6 +540,17 @@ export class WarehouseService {
     const searchTerm = query?.search?.trim()
       ? `%${query.search.trim()}%`
       : null;
+    const outboundLookupCodes =
+      flowUpper === 'OUTBOUND_LOOKUP'
+        ? Array.from(
+            new Set(
+              (query?.lookupCodes || query?.search || '')
+                .split(',')
+                .map((code) => code.trim().toUpperCase())
+                .filter(Boolean),
+            ),
+          )
+        : [];
     const idFilter = (query?.ids || '')
       .split(',')
       .map((s) => Number(s.trim()))
@@ -582,11 +595,19 @@ export class WarehouseService {
         );
       }
       if (searchTerm) {
-        // Freetext: orderCode OR goodsDescription OR trips.licensePlate OR trips.tripCode
-        q.andWhere(
-          '(order.orderCode ILIKE :search OR order.goodsDescription ILIKE :search OR trips.licensePlate ILIKE :search OR trips.tripCode ILIKE :search)',
-          { search: searchTerm },
-        );
+        if (flowUpper === 'OUTBOUND_LOOKUP') {
+          // Outbound code entry is an exact identifier lookup; avoid wildcard scans across
+          // descriptions and trip columns on this latency-sensitive path.
+          q.andWhere('order.orderCode IN (:...outboundLookupCodes)', {
+            outboundLookupCodes,
+          });
+        } else {
+          // Freetext: orderCode OR goodsDescription OR trips.licensePlate OR trips.tripCode
+          q.andWhere(
+            '(order.orderCode ILIKE :search OR order.goodsDescription ILIKE :search OR trips.licensePlate ILIKE :search OR trips.tripCode ILIKE :search)',
+            { search: searchTerm },
+          );
+        }
       }
       if (dateRange.fromDate) {
         const from = new Date(`${dateRange.fromDate}T00:00:00`);
@@ -666,6 +687,44 @@ export class WarehouseService {
           'inventoryTransactionHub',
         )
         .where('order.deletedAt IS NULL');
+
+    if (flowUpper === 'OUTBOUND_LOOKUP' && outboundLookupCodes.length > 0) {
+      const lookupQb = applyStatusFilter(applyScope(createListQb()));
+      lookupQb
+        .andWhere('order.orderCode IN (:...outboundLookupCodes)', {
+          outboundLookupCodes,
+        })
+        .orderBy('order.id', 'ASC');
+      const members = await lookupQb.getMany();
+      const enriched = await this.enrichWarehouseRows(
+        members,
+        userHubId,
+        useHubContext,
+      );
+      const byCode = new Map<string, any[]>();
+      for (const row of enriched) {
+        const rows = byCode.get(row.orderCode) ?? [];
+        rows.push(row);
+        byCode.set(row.orderCode, rows);
+      }
+      const grouped = outboundLookupCodes
+        .filter((code) => byCode.has(code))
+        .map((code) => this.aggregateOrderGroup(code, byCode.get(code)!));
+      const sum = (pick: (group: any) => unknown) =>
+        grouped.reduce((total, group) => total + (Number(pick(group)) || 0), 0);
+      return {
+        data: grouped as any,
+        meta: {
+          total: grouped.length,
+          page: 1,
+          limit: Math.max(1, grouped.length),
+          totalPages: 1,
+          totalQuantity: sum((group) => group.totalQuantity),
+          totalWeight: sum((group) => group.totalWeight),
+          totalVolume: sum((group) => group.totalVolume),
+        },
+      };
+    }
 
     // Dynamic counts for status tabs based on current hub scope
     const countQb = this.orderRepository
