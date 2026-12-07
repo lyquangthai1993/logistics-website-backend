@@ -102,6 +102,11 @@ export class WarehouseController {
     required: false,
     description: 'Danh sách id đơn, phân tách dấu phẩy',
   })
+  @ApiQuery({
+    name: 'lookupCodes',
+    required: false,
+    description: 'Tra cứu chính xác nhiều mã đơn trong flow xuất kho',
+  })
   @ApiQuery({ name: 'groupBy', required: false, enum: ['orderCode'] })
   @ApiQuery({
     name: 'isExport',
@@ -126,6 +131,7 @@ export class WarehouseController {
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
     @Query('ids') ids?: string,
+    @Query('lookupCodes') lookupCodes?: string,
     @Query('groupBy') groupBy?: string,
     @Query('isExport') isExport?: string | boolean,
     @Query('hubId') hubId?: string | number,
@@ -139,6 +145,7 @@ export class WarehouseController {
       fromDate,
       toDate,
       ids,
+      lookupCodes,
       groupBy,
       isExport,
       hubId: hubId ? Number(hubId) : undefined,
