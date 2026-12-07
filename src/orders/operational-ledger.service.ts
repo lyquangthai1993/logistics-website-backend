@@ -404,6 +404,11 @@ export class OperationalLedgerService {
     return `EXISTS (SELECT 1 FROM "trip_stop" pits WHERE pits."tripCode" = order.currentTripCode AND pits."hubId" = :userHubId AND pits."status" = 'PENDING' AND pits."deletedAt" IS NULL AND (order.destinationHubId = :userHubId OR order.destinationHubId IS NULL OR NOT EXISTS (SELECT 1 FROM "trip_stop" pits2 WHERE pits2."tripCode" = pits."tripCode" AND pits2."hubId" = order.destinationHubId AND pits2."deletedAt" IS NULL)))`;
   }
 
+  /** An unreceived inbound draft belongs to the hub on its pending trip row. */
+  pendingInboundDraftAtHubSql(): string {
+    return `EXISTS (SELECT 1 FROM "trip" pibt WHERE pibt."orderId" = order.id AND pibt."originHubId" = :userHubId AND pibt."type" = 'INBOUND' AND pibt."status" IN ('PENDING', 'WAITING') AND pibt."deletedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM "order_inventory_transaction" pibtx WHERE pibtx."orderId" = pibt."orderId" AND (pibtx."tripId" = pibt."id" OR (pibt."tripCode" IS NOT NULL AND pibtx."tripCode" = pibt."tripCode")) AND pibtx."type" = 'INBOUND' AND pibtx."deletedAt" IS NULL))`;
+  }
+
   /** The viewer hub already issued an outbound/transfer invoice for `order`. */
   hubDispatchedSql(): string {
     return `EXISTS (SELECT 1 FROM "order_inventory_transaction" hdtx WHERE hdtx."orderId" = order.id AND hdtx."hubId" = :userHubId AND hdtx."type" IN ('OUTBOUND', 'TRANSFER') AND hdtx."deletedAt" IS NULL)`;
@@ -422,6 +427,7 @@ export class OperationalLedgerService {
     return `(CASE
       WHEN order.status IN (${draftList}) AND COALESCE(order.currentHubId, order.originHubId) = :userHubId THEN 'DRAFT'
       WHEN ${this.hubStockSql()} > 0 THEN 'INBOUND'
+      WHEN ${this.pendingInboundDraftAtHubSql()} THEN 'DRAFT'
       WHEN ${this.pendingInboundSql()} THEN 'PENDING_INBOUND'
       WHEN ${this.hubDispatchedSql()} AND ${this.hubStockSql()} <= 0 THEN 'COMPLETED_INBOUND'
       WHEN (order.remainingQuantity = 0 OR order.outboundQuantity >= order.totalQuantity) THEN 'COMPLETED_INBOUND'
@@ -431,6 +437,6 @@ export class OperationalLedgerService {
 
   /** Visibility scope of a WAREHOUSE_MANAGER over orders. */
   hubScopeSql(): string {
-    return `(order.originHubId = :userHubId OR order.destinationHubId = :userHubId OR order.currentHubId = :userHubId OR EXISTS (SELECT 1 FROM "order_inventory_transaction" sctx WHERE sctx."orderId" = order.id AND sctx."hubId" = :userHubId AND sctx."deletedAt" IS NULL) OR EXISTS (SELECT 1 FROM "trip_stop" scts WHERE scts."tripCode" = order.currentTripCode AND scts."hubId" = :userHubId AND scts."deletedAt" IS NULL))`;
+    return `(order.originHubId = :userHubId OR order.destinationHubId = :userHubId OR order.currentHubId = :userHubId OR EXISTS (SELECT 1 FROM "order_inventory_transaction" sctx WHERE sctx."orderId" = order.id AND sctx."hubId" = :userHubId AND sctx."deletedAt" IS NULL) OR EXISTS (SELECT 1 FROM "trip_stop" scts WHERE scts."tripCode" = order.currentTripCode AND scts."hubId" = :userHubId AND scts."deletedAt" IS NULL) OR ${this.pendingInboundDraftAtHubSql()})`;
   }
 }
