@@ -1,7 +1,7 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 
-import { FindOptionsWhere, Repository, In } from 'typeorm';
+import { Repository, In } from 'typeorm';
 import { UserEntity } from '../entities/user.entity';
 import { NullableType } from '../../../../../utils/types/nullable.type';
 import { FilterUserDto, SortUserDto } from '../../../../dto/query-user.dto';
@@ -44,25 +44,42 @@ export class UsersRelationalRepository implements UserRepository {
     sortOptions?: SortUserDto[] | null;
     paginationOptions: IPaginationOptions;
   }): Promise<User[]> {
-    const where: FindOptionsWhere<UserEntity> = {};
+    const query = this.usersRepository
+      .createQueryBuilder('user')
+      .leftJoinAndSelect('user.photo', 'photo')
+      .leftJoinAndSelect('user.role', 'role')
+      .leftJoinAndSelect('user.status', 'status')
+      .leftJoinAndSelect('user.hub', 'hub');
+
     if (filterOptions?.roles?.length) {
-      where.role = filterOptions.roles.map((role) => ({
-        id: Number(role.id),
-      }));
+      query.andWhere('role.id IN (:...roleIds)', {
+        roleIds: filterOptions.roles.map((role) => Number(role.id)),
+      });
     }
 
-    const entities = await this.usersRepository.find({
-      skip: (paginationOptions.page - 1) * paginationOptions.limit,
-      take: paginationOptions.limit,
-      where: where,
-      order: sortOptions?.reduce(
-        (accumulator, sort) => ({
-          ...accumulator,
-          [sort.orderBy]: sort.order,
-        }),
-        {},
-      ),
-    });
+    const sortExpressions: Record<string, string> = {
+      id: 'user.id',
+      username: 'user.username',
+      email: 'user.email',
+      firstName: 'user.firstName',
+      lastName: 'user.lastName',
+      createdAt: 'user.createdAt',
+      updatedAt: 'user.updatedAt',
+      name: `COALESCE(NULLIF(TRIM(CONCAT(user.firstName, ' ', user.lastName)), ''), user.username, user.email, '')`,
+      status: 'status.name',
+    };
+
+    for (const sort of sortOptions ?? []) {
+      const expression = sortExpressions[sort.orderBy];
+      if (expression) {
+        query.addOrderBy(expression, sort.order.toUpperCase() === 'DESC' ? 'DESC' : 'ASC');
+      }
+    }
+
+    const entities = await query
+      .skip((paginationOptions.page - 1) * paginationOptions.limit)
+      .take(paginationOptions.limit)
+      .getMany();
 
     return entities.map((user) => UserMapper.toDomain(user));
   }
