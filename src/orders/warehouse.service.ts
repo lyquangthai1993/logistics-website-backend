@@ -1133,14 +1133,14 @@ export class WarehouseService {
           ? 0
           : Math.max(
               0,
-              round3Metric(baseTotalWeight - exportedWeight - pendingOutWeight),
+              round3Metric(baseTotalWeight - exportedWeight),
             );
       const remainingVolume =
         onHandQtyForMetrics <= 0
           ? 0
           : Math.max(
               0,
-              round3Metric(baseTotalVolume - exportedVolume - pendingOutVolume),
+              round3Metric(baseTotalVolume - exportedVolume),
             );
 
       return {
@@ -1556,7 +1556,7 @@ export class WarehouseService {
         : Math.max(
             0,
             round3(
-              groupTotalWeight - groupExportedWeight - groupPendingOutWeight,
+              groupTotalWeight - groupExportedWeight,
             ),
           );
     const groupRemainingVolume =
@@ -1565,7 +1565,7 @@ export class WarehouseService {
         : Math.max(
             0,
             round3(
-              groupTotalVolume - groupExportedVolume - groupPendingOutVolume,
+              groupTotalVolume - groupExportedVolume,
             ),
           );
 
