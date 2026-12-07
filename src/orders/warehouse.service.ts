@@ -1214,7 +1214,7 @@ export class WarehouseService {
             : Math.max(
                 0,
                 round3Metric(
-                  baseTotalWeight - exportedWeight - pendingOutWeight,
+                  baseTotalWeight - exportedWeight,
                 ),
               );
       const remainingVolume =
@@ -1224,7 +1224,7 @@ export class WarehouseService {
             ? Math.max(0, ledgerHubVolume)
             : Math.max(
                 0,
-                round3Metric(baseTotalVolume - exportedVolume - pendingOutVolume),
+                round3Metric(baseTotalVolume - exportedVolume),
               );
 
       return {
@@ -1648,7 +1648,7 @@ export class WarehouseService {
           : Math.max(
               0,
               round3(
-                groupTotalWeight - groupExportedWeight - groupPendingOutWeight,
+                groupTotalWeight - groupExportedWeight,
               ),
             );
     const groupRemainingVolume =
@@ -1658,9 +1658,7 @@ export class WarehouseService {
           ? Math.max(0, round3(sum((it) => Number(it.hubVolume) || 0)))
           : Math.max(
               0,
-              round3(
-                groupTotalVolume - groupExportedVolume - groupPendingOutVolume,
-              ),
+              round3(groupTotalVolume - groupExportedVolume),
             );
 
     // The warehouse list and its ALL/stored totals represent stock still held,
