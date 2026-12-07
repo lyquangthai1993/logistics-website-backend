@@ -6931,7 +6931,7 @@ export class WarehouseService {
     }
 
     let stops: any[] = await this.dataSource.query(
-      `SELECT ts."hubId", h."name" AS "hubName", ts."stopSequence", ts."stopType", ts."status", ts."processedAt", ts."deletedAt"
+      `SELECT ts."hubId", h."name" AS "hubName", h."level" AS "hubLevel", ts."stopSequence", ts."stopType", ts."status", ts."processedAt", ts."deletedAt"
        FROM "trip_stop" ts JOIN "hub" h ON h.id = ts."hubId"
        WHERE ts."tripCode" = $1 AND ts."deletedAt" IS NULL
        ORDER BY ts."stopSequence" ASC, ts.id ASC`,
@@ -6939,7 +6939,7 @@ export class WarehouseService {
     );
     if (stops.length === 0 && isSuperAdmin) {
       stops = await this.dataSource.query(
-        `SELECT ts."hubId", h."name" AS "hubName", ts."stopSequence", ts."stopType", ts."status", ts."processedAt", ts."deletedAt"
+        `SELECT ts."hubId", h."name" AS "hubName", h."level" AS "hubLevel", ts."stopSequence", ts."stopType", ts."status", ts."processedAt", ts."deletedAt"
          FROM "trip_stop" ts JOIN "hub" h ON h.id = ts."hubId"
          WHERE ts."tripCode" = $1
          ORDER BY ts."stopSequence" ASC, ts.id ASC`,
@@ -7263,6 +7263,7 @@ export class WarehouseService {
       stops: stops.map((s) => ({
         hubId: Number(s.hubId),
         hubName: s.hubName,
+        hubLevel: Number(s.hubLevel),
         stopSequence: Number(s.stopSequence),
         stopType: s.stopType,
         status: s.status,
