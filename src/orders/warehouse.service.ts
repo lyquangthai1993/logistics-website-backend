@@ -2849,31 +2849,31 @@ export class WarehouseService {
       );
       savedOrder.trips = [...(savedOrder.trips || []), savedTrip];
 
-      // 6. Ghi nhận giao dịch luân chuyển (TRANSFER) bốc lên xe hoặc nhận tại Hub (INBOUND)
-      await txRepo.save(
-        txRepo.create({
-          orderId: savedOrder.id,
-          type: isHubOutbound
-            ? InventoryTransactionType.TRANSFER
-            : InventoryTransactionType.INBOUND,
-          hubId: isHubOutbound ? originHubId : null,
-          tripId: savedTrip.id,
-          tripCode,
-          quantity: qty,
-          expectedQuantity: qty,
-          discrepancyQuantity: 0,
-          remainingQuantity: 0,
-          weight,
-          volume: vol,
-          licensePlate,
-          driverName,
-          notes: isHubOutbound
-            ? `Xuất thêm hàng từ ${originHubName} đi ${destinationHubName} trên xe ${licensePlate} (Chuyến ${tripCode})`
-            : `Bốc thêm hàng dọc đường tại ${pickupAddr} chở về ${destinationHubName} trên xe ${licensePlate} (Chuyến ${tripCode})`,
-          destination: deliveryAddr,
-          performedByUserId: user.id,
-        }),
-      );
+      // A roadside pickup is not warehouse inventory receipt. Keep it on the trip
+      // manifest only; the receiving Hub writes the first INBOUND ledger transaction
+      // when it actually accepts the cargo. Hub outbound additions do leave stock here.
+      if (isHubOutbound) {
+        await txRepo.save(
+          txRepo.create({
+            orderId: savedOrder.id,
+            type: InventoryTransactionType.TRANSFER,
+            hubId: originHubId,
+            tripId: savedTrip.id,
+            tripCode,
+            quantity: qty,
+            expectedQuantity: qty,
+            discrepancyQuantity: 0,
+            remainingQuantity: 0,
+            weight,
+            volume: vol,
+            licensePlate,
+            driverName,
+            notes: `Xuất thêm hàng từ ${originHubName} đi ${destinationHubName} trên xe ${licensePlate} (Chuyến ${tripCode})`,
+            destination: deliveryAddr,
+            performedByUserId: user.id,
+          }),
+        );
+      }
 
       // 7. Bảo đảm điểm dừng (TripStopEntity) cho kho xuất và kho đích
       if (destinationHubId) {
@@ -6742,20 +6742,12 @@ export class WarehouseService {
         },
         order: { createdAt: 'DESC', id: 'DESC' },
       });
-      const tripInboundTxs =
-        scopedTxs.length > 0
-          ? scopedTxs
-          : resolvedUserHubId
-            ? await this.transactionRepository.find({
-                where: {
-                  tripCode,
-                  type: InventoryTransactionType.INBOUND,
-                  deletedAt: IsNull(),
-                },
-                order: { createdAt: 'DESC', id: 'DESC' },
-              })
-            : [];
+      // A receiving Hub's receipt is sourced only from that Hub's inbound ledger.
+      // Do not fall back to trip allocations or another Hub's transactions: the trip
+      // manifest can include cargo that never arrived at this stop.
+      const tripInboundTxs = scopedTxs;
       const inboundTx = tripInboundTxs[0] ?? null;
+
 
       if (!hasCompletedStop && !inboundTx) {
         throw new BadRequestException(
@@ -6783,7 +6775,12 @@ export class WarehouseService {
           trips[0].createdAt ||
           trips[0].pickupDate;
         const orderIds = Array.from(
-          new Set(trips.map((t) => t.orderId).filter(Boolean)),
+          new Set(
+            tripInboundTxs
+              .filter((tx) => Number(tx.quantity) > 0)
+              .map((tx) => Number(tx.orderId))
+              .filter((orderId) => Number.isInteger(orderId) && orderId > 0),
+          ),
         );
         for (const oid of orderIds) {
           const orderTxs = tripInboundTxs.filter(
@@ -6801,30 +6798,12 @@ export class WarehouseService {
             (sum, tx) => sum + (Number(tx.volume) || 0),
             0,
           );
-          const tripRow = trips.find((t) => Number(t.orderId) === Number(oid));
           if (txQty > 0) {
             qtyByOrderId.set(oid, txQty);
-          } else if (
-            tripRow?.quantityAllocated != null &&
-            Number(tripRow.quantityAllocated) > 0
-          ) {
-            qtyByOrderId.set(oid, Number(tripRow.quantityAllocated));
           }
-          if (txWeight > 0) {
+          if (txQty > 0) {
             weightByOrderId.set(oid, txWeight);
-          } else if (
-            tripRow?.weightAllocated != null &&
-            Number(tripRow.weightAllocated) > 0
-          ) {
-            weightByOrderId.set(oid, Number(tripRow.weightAllocated));
-          }
-          if (txVolume > 0) {
             volumeByOrderId.set(oid, txVolume);
-          } else if (
-            tripRow?.volumeAllocated != null &&
-            Number(tripRow.volumeAllocated) > 0
-          ) {
-            volumeByOrderId.set(oid, Number(tripRow.volumeAllocated));
           }
         }
         if (orderIds.length > 0) {
@@ -6961,14 +6940,8 @@ export class WarehouseService {
         deliveryAddress: deliv,
         accompanyingDocs: o.accompanyingDocs || 'KHÔNG CÓ',
         notes: o.notes || '',
-        weight:
-          tripWeight != null && tripWeight > 0
-            ? tripWeight
-            : Number(o.totalWeight) || 0,
-        volume:
-          tripVolume != null && tripVolume > 0
-            ? tripVolume
-            : Number(o.totalVolume) || 0,
+        weight: tripWeight != null ? tripWeight : Number(o.totalWeight) || 0,
+        volume: tripVolume != null ? tripVolume : Number(o.totalVolume) || 0,
       };
     });
 
@@ -7155,13 +7128,23 @@ export class WarehouseService {
       .map((t) => {
         const o = t.order;
         const mine = sums.filter((s) => Number(s.orderId) === o.id);
-        const loaded = mine
+        const loadedFromLedger = mine
           .filter(
             (s) =>
               s.type === InventoryTransactionType.TRANSFER ||
               s.type === InventoryTransactionType.OUTBOUND,
           )
           .reduce((a, s) => a + Number(s.qty), 0);
+        // Roadside pickup creates a trip allocation before it creates warehouse
+        // inventory. Until receipt, that allocation is the quantity on the truck.
+        const loaded =
+          loadedFromLedger > 0
+            ? loadedFromLedger
+            : o.status === 'IN_TRANSIT' &&
+                t.type === 'INBOUND' &&
+                Number(t.quantityAllocated) > 0
+              ? Number(t.quantityAllocated)
+              : 0;
         const receivedAll = mine
           .filter((s) => s.type === InventoryTransactionType.INBOUND)
           .reduce((a, s) => a + Number(s.qty), 0);
