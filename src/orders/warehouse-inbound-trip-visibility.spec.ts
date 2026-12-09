@@ -36,6 +36,7 @@ describe('WarehouseService inbound trip visibility', () => {
     expect(queries).toHaveLength(2);
     for (const sql of queries) {
       expect(sql).toContain('receiver_hidden_transfer."type" = \'TRANSFER\'');
+      expect(sql).toContain('receiver_hidden_transfer."destinationHubId" = ts."hubId"');
       expect(sql).toContain('ts."hubId" = $1');
       expect(sql).not.toContain('NOT g."isTransfer"');
     }
