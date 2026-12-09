@@ -6050,14 +6050,13 @@ export class WarehouseService {
     }
 
     if (userHubId && !isSuperAdmin) {
-      // Temporarily hide receiver-side transfer trips per request on 2026-12-09 10:45 (Asia/Saigon).
-      // Inbound customer trips remain visible; Super Admin audit views keep their existing behavior.
+      // Request: 2026-12-09 14:45 (Asia/Saigon).
+      // Hide active transfer trips from warehouse inbound boards; leave customer trips visible.
       where.push(`NOT EXISTS (
         SELECT 1
         FROM "trip" receiver_hidden_transfer
         WHERE receiver_hidden_transfer."tripCode" = ts."tripCode"
           AND receiver_hidden_transfer."type" = 'TRANSFER'
-          AND receiver_hidden_transfer."destinationHubId" = ts."hubId"
           AND receiver_hidden_transfer."deletedAt" IS NULL
       )`);
     }
