@@ -6057,6 +6057,7 @@ export class WarehouseService {
         FROM "trip" receiver_hidden_transfer
         WHERE receiver_hidden_transfer."tripCode" = ts."tripCode"
           AND receiver_hidden_transfer."type" = 'TRANSFER'
+          AND receiver_hidden_transfer."destinationHubId" = ts."hubId"
           AND receiver_hidden_transfer."deletedAt" IS NULL
       )`);
     }
