@@ -74,4 +74,14 @@ export class CreateHubDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({
+    example: false,
+    default: false,
+    description:
+      'Whether this Hub appears in the operational report Hub filter',
+  })
+  @IsOptional()
+  @IsBoolean()
+  availableReport?: boolean;
 }

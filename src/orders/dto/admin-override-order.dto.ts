@@ -29,7 +29,7 @@ export class AdminOverrideOrderDto {
   @ApiPropertyOptional({
     example: 3,
     description:
-      'Kho đang được chọn trên màn hình Đơn hàng kho; không bắt buộc với đơn chưa vào kho',
+      'Hub mà người chỉnh sửa chủ động chọn để ghi nhận phiếu điều chỉnh',
   })
   @IsOptional()
   @IsInt()

@@ -62,6 +62,18 @@ export class QueryHubDto {
   isActive?: boolean;
 
   @ApiPropertyOptional({
+    description: 'Lọc theo khả năng xuất hiện trong bộ lọc báo cáo',
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'true' || value === true) return true;
+    if (value === 'false' || value === false) return false;
+    return undefined;
+  })
+  @IsBoolean()
+  availableReport?: boolean;
+
+  @ApiPropertyOptional({
     description: 'Alias lọc theo trạng thái (active / inactive / deleted)',
   })
   @IsOptional()

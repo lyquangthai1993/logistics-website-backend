@@ -6,7 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { OrderEntity } from './infrastructure/persistence/relational/entities/order.entity';
 import { UserEntity } from '../users/infrastructure/persistence/relational/entities/user.entity';
 import { HubEntity } from '../hubs/infrastructure/persistence/relational/entities/hub.entity';
@@ -78,6 +78,7 @@ export interface OrderLedgerEntry {
 import { OrderCodeService } from './order-code.service';
 import { OrderActivityLogService } from './order-activity-log.service';
 import { OrderActivityAction } from './infrastructure/persistence/relational/entities/order-activity-log.entity';
+import { WarehouseService } from './warehouse.service';
 
 @Injectable()
 export class OrdersService {
@@ -99,6 +100,7 @@ export class OrdersService {
     private readonly activityLogService: OrderActivityLogService,
     private readonly dataSource: DataSource,
     private readonly redisCacheService: RedisCacheService,
+    private readonly warehouseService: WarehouseService,
   ) {}
 
   async create(
@@ -594,7 +596,7 @@ export class OrdersService {
   /**
    * SUPER_ADMIN-only override of Master Contract fields.
    * Writes an ADJUSTMENT invoice (DCH-...) containing old → new values and the audit reason.
-   * Operational stock (inbound/outbound/remaining quantities) is NOT modified.
+   * Operational stock is reconciled through a signed adjustment while completed invoices remain immutable.
    */
   async adminOverride(
     id: number,
@@ -623,7 +625,7 @@ export class OrdersService {
       );
     }
 
-    return this.dataSource.transaction(async (manager) => {
+    const savedOrder = await this.dataSource.transaction(async (manager) => {
       const orderRepo = manager.getRepository(OrderEntity);
       const txRepo = manager.getRepository(OrderInventoryTransactionEntity);
       const hubRepo = manager.getRepository(HubEntity);
@@ -632,24 +634,15 @@ export class OrdersService {
       if (!order) {
         throw new NotFoundException('Không tìm thấy đơn hàng cần điều chỉnh.');
       }
-
-      const storedStatuses = new Set([
-        'INBOUND',
-        'STORED',
-        'LUU_KHO',
-        'IN_WAREHOUSE',
-      ]);
-      const isStoredOrder = storedStatuses.has(
-        String(order.status).toUpperCase(),
+      const lockedSiblingIds = await manager.query(
+        `SELECT "id" FROM "order" WHERE TRIM("orderCode") = $1 AND "deletedAt" IS NULL ORDER BY "id" FOR UPDATE`,
+        [order.orderCode.trim()],
       );
-      if (
-        isStoredOrder &&
-        (!dto.warehouseHubId ||
-          Number(order.currentHubId) !== Number(dto.warehouseHubId))
-      ) {
-        throw new ForbiddenException(
-          'Vui lòng chọn đúng một kho cụ thể đang giữ đơn hàng; không hỗ trợ bộ lọc Tất cả kho.',
-        );
+      const lockedIds: number[] = (
+        (lockedSiblingIds || []) as Array<{ id: number }>
+      ).map((row) => Number(row.id));
+      if (!lockedIds.includes(Number(id))) {
+        throw new NotFoundException('Không tìm thấy đơn hàng cần điều chỉnh.');
       }
 
       const currentVals = {
@@ -688,6 +681,13 @@ export class OrdersService {
         isExternalVehicleNeeded: 'Dùng xe ngoài',
       };
       const changes: string[] = [];
+      const metricDeltas = { quantity: 0, weight: 0, volume: 0 };
+      const metricChanged = { quantity: false, weight: false, volume: false };
+      const oldMetricValues = {
+        totalQuantity: Number(order.totalQuantity) || 0,
+        totalWeight: Number(order.totalWeight) || 0,
+        totalVolume: Number(order.totalVolume) || 0,
+      };
 
       const applyScalar = (
         field:
@@ -716,6 +716,16 @@ export class OrdersService {
           nextVal === prev
         )
           return;
+        if (field === 'totalQuantity') {
+          metricDeltas.quantity = Number(nextVal) - Number(prev ?? 0);
+          metricChanged.quantity = true;
+        } else if (field === 'totalWeight') {
+          metricDeltas.weight = Number(nextVal) - Number(prev ?? 0);
+          metricChanged.weight = true;
+        } else if (field === 'totalVolume') {
+          metricDeltas.volume = Number(nextVal) - Number(prev ?? 0);
+          metricChanged.volume = true;
+        }
         changes.push(`${LABELS[field]}: ${prev ?? '—'} → ${nextVal}`);
         (order as any)[field] = nextVal;
       };
@@ -778,6 +788,148 @@ export class OrdersService {
       await applyHub('originHubId', 'originHub');
       await applyHub('destinationHubId', 'destinationHub');
 
+      const hasMetricChange =
+        metricChanged.quantity || metricChanged.weight || metricChanged.volume;
+      let routedQuantityDelta = 0;
+      if (hasMetricChange) {
+        const invalidMetric =
+          (metricChanged.quantity &&
+            (!Number.isInteger(Number(order.totalQuantity)) ||
+              Number(order.totalQuantity) < 0)) ||
+          (metricChanged.weight &&
+            (!Number.isFinite(Number(order.totalWeight)) ||
+              Number(order.totalWeight) < 0)) ||
+          (metricChanged.volume &&
+            (!Number.isFinite(Number(order.totalVolume)) ||
+              Number(order.totalVolume) < 0));
+        if (invalidMetric) {
+          throw new UnprocessableEntityException(
+            'Số kiện phải là số nguyên không âm; kg và m³ phải là số không âm.',
+          );
+        }
+        if (!dto.warehouseHubId) {
+          throw new UnprocessableEntityException(
+            'Vui lòng chọn kho ghi nhận điều chỉnh số liệu.',
+          );
+        }
+        const selectedHub = await hubRepo.findOne({
+          where: { id: Number(dto.warehouseHubId) },
+        });
+        if (!selectedHub) {
+          throw new UnprocessableEntityException(
+            'Kho ghi nhận điều chỉnh không tồn tại.',
+          );
+        }
+
+        const siblingIds = lockedIds.length > 0 ? lockedIds : [order.id];
+        const siblingOrders = await orderRepo.find({
+          where: { id: In(siblingIds) },
+          select: ['id'],
+        });
+        const siblingTransactions = await txRepo
+          .createQueryBuilder('tx')
+          .where('tx.orderId IN (:...siblingIds)', { siblingIds })
+          .andWhere('tx.deletedAt IS NULL')
+          .getMany();
+        const hubTransactions = siblingTransactions.filter(
+          (tx) => Number(tx.hubId) === Number(selectedHub.id),
+        );
+        const currentGlobalStock = siblingTransactions.reduce((sum, tx) => {
+          if (tx.type === InventoryTransactionType.INBOUND) {
+            return sum + Number(tx.quantity || 0);
+          }
+          if (tx.type === InventoryTransactionType.ADJUSTMENT) {
+            return sum + Number(tx.quantity || 0);
+          }
+          if (
+            tx.type === InventoryTransactionType.OUTBOUND ||
+            tx.type === InventoryTransactionType.TRANSFER
+          ) {
+            return sum - Number(tx.quantity || 0);
+          }
+          return sum;
+        }, 0);
+        routedQuantityDelta = metricChanged.quantity ? metricDeltas.quantity : 0;
+        const hubStock = hubTransactions.reduce((sum, tx) => {
+          if (tx.type === InventoryTransactionType.INBOUND) {
+            return sum + Number(tx.quantity || 0);
+          }
+          if (
+            tx.type === InventoryTransactionType.OUTBOUND ||
+            tx.type === InventoryTransactionType.TRANSFER
+          ) {
+            return sum - Number(tx.quantity || 0);
+          }
+          if (tx.type === InventoryTransactionType.ADJUSTMENT) {
+            return sum + Number(tx.quantity || 0);
+          }
+          return sum;
+        }, 0);
+        const pendingAllocations = await Promise.all(
+          siblingIds.map((siblingId) =>
+            this.ledgerService.getPendingOutboundAllocation(
+              siblingId,
+              selectedHub.id,
+              undefined,
+              manager,
+            ),
+          ),
+        );
+        const pendingQty = pendingAllocations.reduce(
+          (sum, allocation) => sum + (Number(allocation.pendingQty) || 0),
+          0,
+        );
+        const pendingWeight = pendingAllocations.reduce(
+          (sum, allocation) => sum + (Number(allocation.pendingWeight) || 0),
+          0,
+        );
+        const pendingVolume = pendingAllocations.reduce(
+          (sum, allocation) => sum + (Number(allocation.pendingVolume) || 0),
+          0,
+        );
+        const nextHubStock = hubStock + routedQuantityDelta;
+        const hubWeight = hubTransactions.reduce((sum, tx) => {
+          if (
+            tx.type === InventoryTransactionType.INBOUND ||
+            tx.type === InventoryTransactionType.ADJUSTMENT
+          ) return sum + Number(tx.weight || 0);
+          if (
+            tx.type === InventoryTransactionType.OUTBOUND ||
+            tx.type === InventoryTransactionType.TRANSFER
+          ) return sum - Number(tx.weight || 0);
+          return sum;
+        }, 0);
+        const hubVolume = hubTransactions.reduce((sum, tx) => {
+          if (
+            tx.type === InventoryTransactionType.INBOUND ||
+            tx.type === InventoryTransactionType.ADJUSTMENT
+          ) return sum + Number(tx.volume || 0);
+          if (
+            tx.type === InventoryTransactionType.OUTBOUND ||
+            tx.type === InventoryTransactionType.TRANSFER
+          ) return sum - Number(tx.volume || 0);
+          return sum;
+        }, 0);
+        const nextGlobalStock = currentGlobalStock + routedQuantityDelta;
+        const nextTotalQuantity = Number(order.totalQuantity ?? 0);
+        const resultingHubWeight = hubWeight + (metricChanged.weight ? metricDeltas.weight : 0);
+        const resultingHubVolume = hubVolume + (metricChanged.volume ? metricDeltas.volume : 0);
+        if (
+          (metricChanged.quantity &&
+            (nextHubStock < 0 || nextHubStock < pendingQty)) ||
+          (metricChanged.weight &&
+            (resultingHubWeight < 0 || resultingHubWeight < pendingWeight)) ||
+          (metricChanged.volume &&
+            (resultingHubVolume < 0 || resultingHubVolume < pendingVolume)) ||
+          (metricChanged.quantity &&
+            (nextGlobalStock < 0 || nextGlobalStock > nextTotalQuantity))
+        ) {
+          throw new UnprocessableEntityException(
+            `Điều chỉnh không nhất quán với tồn hiện có hoặc số hàng đang chờ xuất tại ${selectedHub.name} (${pendingQty} kiện). Vui lòng kiểm tra lại toàn bộ số liệu.`,
+          );
+        }
+      }
+
       if (changes.length === 0) {
         throw new UnprocessableEntityException(
           'Không có thông tin hợp đồng nào thay đổi so với hiện tại.',
@@ -788,34 +940,133 @@ export class OrdersService {
         order.route = `${order.originHub ?? 'Kho gửi'} → ${order.destinationHub ?? 'Kho nhận'}`;
       }
 
+      const auditHubId = hasMetricChange
+        ? Number(dto.warehouseHubId)
+        : (order.currentHubId ?? order.originHubId ?? admin.hubId ?? null);
+      if (hasMetricChange && !lockedIds.includes(Number(order.id))) {
+        throw new UnprocessableEntityException(
+          'Không thể khóa các dòng đơn hàng liên quan để ghi nhận điều chỉnh.',
+        );
+      }
       const saved = await orderRepo.save(order);
+      const siblingOrders = await orderRepo.find({
+        where: { id: In(lockedIds) },
+        select: ['id'],
+      });
+      for (const sibling of siblingOrders) {
+        await orderRepo.update(sibling.id, {
+          ...(metricChanged.quantity ? { totalQuantity: saved.totalQuantity } : {}),
+          ...(metricChanged.weight ? { totalWeight: saved.totalWeight } : {}),
+          ...(metricChanged.volume ? { totalVolume: saved.totalVolume } : {}),
+          updatedAt: new Date(),
+        });
+      }
 
-      const auditHubId =
-        saved.currentHubId ??
-        saved.originHubId ??
-        dto.warehouseHubId ??
-        admin.hubId ??
-        null;
-      const invoiceCode = await this.ledgerService.generateInvoiceCode(
-        InventoryTransactionType.ADJUSTMENT,
-        auditHubId,
-        manager,
-      );
-      await txRepo.save(
-        txRepo.create({
-          orderId: saved.id,
-          type: InventoryTransactionType.ADJUSTMENT,
-          invoiceCode,
-          hubId: auditHubId,
-          quantity: 0,
-          remainingQuantity: saved.remainingQuantity ?? 0,
-          weight: 0,
-          volume: 0,
-          performedByUserId: admin.id,
-          discrepancyReason: auditReason,
-          notes: `Điều chỉnh thông tin đơn hàng: ${changes.join('; ')}`,
-        }),
-      );
+      let invoiceCode: string | null = null;
+      if (hasMetricChange) {
+        const round3 = (value: number) => Math.round(value * 1000) / 1000;
+        invoiceCode = await this.ledgerService.generateInvoiceCode(
+          InventoryTransactionType.ADJUSTMENT,
+          auditHubId,
+          manager,
+        );
+        const allHubTransactions = await txRepo
+          .createQueryBuilder('tx')
+          .where('tx.orderId IN (:...siblingIds)', {
+            siblingIds: siblingOrders.map((sibling) => sibling.id),
+          })
+          .andWhere('tx.deletedAt IS NULL')
+          .getMany();
+        const historyTransactions = allHubTransactions;
+        const remainingAtHub = historyTransactions
+          .filter((tx) => Number(tx.hubId) === auditHubId)
+          .reduce((sum, tx) => {
+            if (tx.type === InventoryTransactionType.INBOUND) {
+              return sum + Number(tx.quantity || 0);
+            }
+            if (
+              tx.type === InventoryTransactionType.OUTBOUND ||
+              tx.type === InventoryTransactionType.TRANSFER
+            ) {
+              return sum - Number(tx.quantity || 0);
+            }
+            if (tx.type === InventoryTransactionType.ADJUSTMENT) {
+              return sum + Number(tx.quantity || 0);
+            }
+            return sum;
+          }, 0);
+        const hubWeightBefore = historyTransactions
+          .filter((tx) => Number(tx.hubId) === auditHubId)
+          .reduce((sum, tx) => {
+            if (
+              tx.type === InventoryTransactionType.INBOUND ||
+              tx.type === InventoryTransactionType.ADJUSTMENT
+            ) return sum + Number(tx.weight || 0);
+            if (
+              tx.type === InventoryTransactionType.OUTBOUND ||
+              tx.type === InventoryTransactionType.TRANSFER
+            ) return sum - Number(tx.weight || 0);
+            return sum;
+          }, 0);
+        const hubVolumeBefore = historyTransactions
+          .filter((tx) => Number(tx.hubId) === auditHubId)
+          .reduce((sum, tx) => {
+            if (
+              tx.type === InventoryTransactionType.INBOUND ||
+              tx.type === InventoryTransactionType.ADJUSTMENT
+            ) return sum + Number(tx.volume || 0);
+            if (
+              tx.type === InventoryTransactionType.OUTBOUND ||
+              tx.type === InventoryTransactionType.TRANSFER
+            ) return sum - Number(tx.volume || 0);
+            return sum;
+          }, 0);
+        const hubWeightAfter = round3(
+          hubWeightBefore + (metricChanged.weight ? metricDeltas.weight : 0),
+        );
+        const hubVolumeAfter = round3(
+          hubVolumeBefore + (metricChanged.volume ? metricDeltas.volume : 0),
+        );
+        const txQuantity = metricChanged.quantity ? routedQuantityDelta : 0;
+        const txWeight = metricChanged.weight ? metricDeltas.weight : 0;
+        const txVolume = metricChanged.volume ? metricDeltas.volume : 0;
+        await txRepo.save(
+          txRepo.create({
+            orderId: saved.id,
+            type: InventoryTransactionType.ADJUSTMENT,
+            invoiceCode,
+            hubId: auditHubId,
+            quantity: metricChanged.quantity ? routedQuantityDelta : 0,
+            remainingQuantity: remainingAtHub + txQuantity,
+            weight: txWeight,
+            volume: txVolume,
+            notes: `Điều chỉnh thông số đơn hàng: ${changes.join('; ')} · Tồn Hub sau điều chỉnh: ${remainingAtHub + txQuantity} kiện, ${hubWeightAfter} kg, ${hubVolumeAfter} m³`,
+            performedByUserId: admin.id,
+            discrepancyReason: auditReason,
+          }),
+        );
+      } else {
+        invoiceCode = await this.ledgerService.generateInvoiceCode(
+          InventoryTransactionType.ADJUSTMENT,
+          auditHubId,
+          manager,
+        );
+        await txRepo.save(
+          txRepo.create({
+            orderId: saved.id,
+            type: InventoryTransactionType.ADJUSTMENT,
+            invoiceCode,
+            hubId: auditHubId,
+            quantity: 0,
+            remainingQuantity: saved.remainingQuantity ?? 0,
+            weight: 0,
+            volume: 0,
+            performedByUserId: admin.id,
+            discrepancyReason: auditReason,
+            notes: `Điều chỉnh thông tin đơn hàng: ${changes.join('; ')}`,
+          }),
+        );
+      }
 
       this.logger.warn(
         `[ADMIN OVERRIDE] order=${saved.orderCode} by userId=${admin.id}: ${changes.join('; ')} | reason=${auditReason}`,
@@ -832,15 +1083,40 @@ export class OrdersService {
           hubName: saved.originHub || 'N/A Hub',
           reason: auditReason,
           bearerToken: bearerToken ?? null,
-          oldValues: { ...currentVals },
+          oldValues: { ...currentVals, ...oldMetricValues },
           newValues: { ...dto },
           metadata: { changes, invoiceCode },
         },
         manager,
       );
 
+      try {
+        await Promise.all([
+          this.redisCacheService.delByPattern('orders:*'),
+          this.redisCacheService.delByPattern('warehouse:*'),
+        ]);
+      } catch (error) {
+        this.logger.warn(
+          `Cache invalidation after order adjustment failed for ${saved.orderCode}: ${(error as Error)?.message}`,
+        );
+      }
+
       return saved;
     });
+    if (
+      dto.totalQuantity !== undefined ||
+      dto.totalWeight !== undefined ||
+      dto.totalVolume !== undefined
+    ) {
+      try {
+        await this.warehouseService.refreshAllHubOrderSummaries('MANUAL');
+      } catch (error) {
+        this.logger.warn(
+          `Hub summary refresh after order adjustment failed for ${savedOrder.orderCode}: ${(error as Error)?.message}`,
+        );
+      }
+    }
+    return savedOrder;
   }
 
   /**
@@ -861,9 +1137,13 @@ export class OrdersService {
        FROM "order_inventory_transaction" tx
        LEFT JOIN "hub" h ON h.id = tx."hubId"
        LEFT JOIN "user" u ON u.id = tx."performedByUserId"
-       WHERE tx."orderId" = $1 AND tx."deletedAt" IS NULL
+       WHERE tx."orderId" IN (
+         SELECT sibling.id FROM "order" sibling
+         WHERE TRIM(sibling."orderCode") = TRIM($1)
+           AND sibling."deletedAt" IS NULL
+       ) AND tx."deletedAt" IS NULL
        ORDER BY tx."createdAt" ASC, tx.id ASC`,
-      [order.id],
+      [order.orderCode],
     );
 
     return rows.map((r) => ({

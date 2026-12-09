@@ -568,7 +568,7 @@ export class WarehouseController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'Điều chỉnh kiện, kg và m³ của dòng giao dịch kho (Chỉ Super Admin, đảm bảo ACID & cập nhật tồn kho)',
+      'Tương thích ngược; từ chối sửa lịch sử giao dịch đã xác nhận, dùng điều chỉnh đơn để tạo phiếu DCH',
   })
   async updateTransactionQuantity(
     @Request() req: any,
@@ -597,7 +597,7 @@ export class WarehouseController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'Điều chỉnh kiện, kg và m³ của dòng giao dịch kho (Alias PATCH /transactions/:id)',
+      'Tương thích ngược; từ chối sửa lịch sử giao dịch đã xác nhận, dùng điều chỉnh đơn để tạo phiếu DCH',
   })
   async updateTransaction(
     @Request() req: any,
