@@ -57,6 +57,7 @@ import { WarehouseHubOrderSummaryEntity } from './infrastructure/persistence/rel
 import { ProvinceReferenceService } from '../provinces/province-reference.service';
 import { formatInboundTripReceiveDate } from './utils/inbound-trip-date';
 import { resolveOutboundTripDate } from './utils/outbound-trip-date';
+import { addTransitDays } from '../trips/utils/add-transit-days';
 
 export interface WarehouseOrdersResult {
   data: Array<
@@ -305,10 +306,25 @@ export class WarehouseService {
               0,
             )
           : Number(result.meta.totalQuantity) || 0;
-      current.totalWeightKg =
-        Math.round((Number(result.meta.totalWeight) || 0) * 100) / 100;
-      current.totalVolumeCbm =
-        Math.round((Number(result.meta.totalVolume) || 0) * 1000) / 1000;
+      const summaryItems = result.data ?? [];
+      const weightTotal = summaryItems.reduce(
+        (sum, row) =>
+          sum +
+          (Number(
+            status === 'INBOUND' ? row.remainingWeight : row.totalWeight,
+          ) || 0),
+        0,
+      );
+      const volumeTotal = summaryItems.reduce(
+        (sum, row) =>
+          sum +
+          (Number(
+            status === 'INBOUND' ? row.remainingVolume : row.totalVolume,
+          ) || 0),
+        0,
+      );
+      current.totalWeightKg = Math.round(weightTotal * 100) / 100;
+      current.totalVolumeCbm = Math.round(volumeTotal * 1000) / 1000;
       current.orderCount = Number(result.meta.total) || 0;
       current.triggeredBy = triggeredBy;
       current.calculatedAt = new Date();
@@ -358,6 +374,8 @@ export class WarehouseService {
       {
         hubStatus: string;
         hubStock: number;
+        hubWeight: number;
+        hubVolume: number;
         pendingOutboundQuantity: number;
         pendingOutboundWeight: number;
         pendingOutboundVolume: number;
@@ -371,6 +389,8 @@ export class WarehouseService {
       {
         hubStatus: string;
         hubStock: number;
+        hubWeight: number;
+        hubVolume: number;
         pendingOutboundQuantity: number;
         pendingOutboundWeight: number;
         pendingOutboundVolume: number;
@@ -388,6 +408,8 @@ export class WarehouseService {
         .select('order.id', 'id')
         .addSelect(this.ledgerService.hubStatusSql(), 'hubStatus')
         .addSelect(this.ledgerService.hubStockSql(), 'hubStock')
+        .addSelect(this.ledgerService.hubWeightSql(), 'hubWeight')
+        .addSelect(this.ledgerService.hubVolumeSql(), 'hubVolume')
         .where('order.id IN (:...orderIds)', { orderIds })
         .setParameter('userHubId', hubId)
         .getRawMany(),
@@ -397,6 +419,8 @@ export class WarehouseService {
     for (const r of rows) {
       const id = Number(r.id);
       const hubStock = Number(r.hubStock) || 0;
+      const hubWeight = Number(r.hubWeight) || 0;
+      const hubVolume = Number(r.hubVolume) || 0;
       const pendingAlloc = pendingAllocMap.get(id);
       const pendingOutboundQuantity = pendingAlloc?.pendingQty ?? 0;
       const pendingOutboundWeight = pendingAlloc?.pendingWeight ?? 0;
@@ -410,6 +434,8 @@ export class WarehouseService {
       map.set(id, {
         hubStatus: r.hubStatus,
         hubStock,
+        hubWeight,
+        hubVolume,
         pendingOutboundQuantity,
         pendingOutboundWeight,
         pendingOutboundVolume,
@@ -637,7 +663,17 @@ export class WarehouseService {
           if (useHubContext) {
             q.andWhere(`${this.ledgerService.hubStockSql()} > 0`);
           } else {
-            q.andWhere('COALESCE(order.remainingQuantity, 0) > 0');
+            q.andWhere(
+              `EXISTS (SELECT 1 FROM "order_inventory_transaction" stock_tx
+                      WHERE stock_tx."orderId" = order.id
+                        AND stock_tx."deletedAt" IS NULL
+                      GROUP BY stock_tx."orderId"
+                      HAVING SUM(CASE
+                        WHEN stock_tx."type" = 'INBOUND' THEN stock_tx."quantity"
+                        WHEN stock_tx."type" = 'ADJUSTMENT' THEN stock_tx."quantity"
+                        WHEN stock_tx."type" IN ('OUTBOUND', 'TRANSFER') THEN -stock_tx."quantity"
+                        ELSE 0 END) > 0)`,
+            );
           }
           break;
         case 'WAITING':
@@ -856,6 +892,8 @@ export class WarehouseService {
             {
               hubStatus: string;
               hubStock: number;
+              hubWeight: number;
+              hubVolume: number;
               pendingOutboundQuantity: number;
               pendingOutboundTripCodes: string[];
               effectiveHubStock: number;
@@ -889,6 +927,44 @@ export class WarehouseService {
       const hubTxs = userHubId
         ? txs.filter((t) => !t.hubId || Number(t.hubId) === Number(userHubId))
         : txs;
+
+      // Match the regional snapshot allocation: use transaction metrics when
+      // present, otherwise allocate missing inbound/outbound metrics by quantity.
+      const fallbackMetric = (tx: any, field: 'weight' | 'volume') => {
+        if (tx[field] !== null && tx[field] !== undefined) {
+          return Number(tx[field]) || 0;
+        }
+        if (
+          tx.type !== InventoryTransactionType.INBOUND &&
+          tx.type !== InventoryTransactionType.OUTBOUND &&
+          tx.type !== InventoryTransactionType.TRANSFER
+        ) {
+          return 0;
+        }
+        const total = Number(item.totalQuantity) || 0;
+        if (total <= 0) return 0;
+        const orderMetric =
+          Number(field === 'weight' ? item.totalWeight : item.totalVolume) || 0;
+        return (orderMetric * (Number(tx.quantity) || 0)) / total;
+      };
+      const signedHubMetric = (field: 'weight' | 'volume') =>
+        hubTxs
+          .filter((t) => !t.deletedAt)
+          .reduce((sum, t) => {
+            const metric = fallbackMetric(t, field);
+            return (
+              sum +
+              (t.type === InventoryTransactionType.OUTBOUND ||
+              t.type === InventoryTransactionType.TRANSFER
+                ? -metric
+                : t.type === InventoryTransactionType.INBOUND ||
+                    t.type === InventoryTransactionType.ADJUSTMENT
+                  ? metric
+                  : 0)
+            );
+          }, 0);
+      const ledgerHubWeight = Math.round(signedHubMetric('weight') * 1000) / 1000;
+      const ledgerHubVolume = Math.round(signedHubMetric('volume') * 1000) / 1000;
 
       const inboundTxs = hubTxs
         .filter((t) => t.type === InventoryTransactionType.INBOUND)
@@ -1089,12 +1165,14 @@ export class WarehouseService {
       const sumInboundVolume = activeHubTxs
         .filter((t) => t.type === InventoryTransactionType.INBOUND)
         .reduce((s, t) => s + (Number(t.volume) || 0), 0);
-      const baseTotalWeight = round3Metric(
-        Math.max(Number(item.totalWeight) || 0, sumInboundWeight),
-      );
-      const baseTotalVolume = round3Metric(
-        Math.max(Number(item.totalVolume) || 0, sumInboundVolume),
-      );
+      const adjustmentWeight = activeHubTxs
+        .filter((t) => t.type === InventoryTransactionType.ADJUSTMENT)
+        .reduce((s, t) => s + (Number(t.weight) || 0), 0);
+      const adjustmentVolume = activeHubTxs
+        .filter((t) => t.type === InventoryTransactionType.ADJUSTMENT)
+        .reduce((s, t) => s + (Number(t.volume) || 0), 0);
+      const baseTotalWeight = round3Metric(sumInboundWeight + adjustmentWeight);
+      const baseTotalVolume = round3Metric(sumInboundVolume + adjustmentVolume);
       const exportedWeight = round3Metric(
         activeHubTxs
           .filter(
@@ -1131,17 +1209,23 @@ export class WarehouseService {
       const remainingWeight =
         onHandQtyForMetrics <= 0
           ? 0
-          : Math.max(
-              0,
-              round3Metric(baseTotalWeight - exportedWeight),
-            );
+          : view?.hubWeight !== undefined
+            ? Math.max(0, ledgerHubWeight)
+            : Math.max(
+                0,
+                round3Metric(
+                  baseTotalWeight - exportedWeight,
+                ),
+              );
       const remainingVolume =
         onHandQtyForMetrics <= 0
           ? 0
-          : Math.max(
-              0,
-              round3Metric(baseTotalVolume - exportedVolume),
-            );
+          : view?.hubVolume !== undefined
+            ? Math.max(0, ledgerHubVolume)
+            : Math.max(
+                0,
+                round3Metric(baseTotalVolume - exportedVolume),
+              );
 
       return {
         ...item,
@@ -1153,6 +1237,8 @@ export class WarehouseService {
         pendingOutboundVolume: pendingOutVolume,
         remainingWeight,
         remainingVolume,
+        hubWeight: view ? ledgerHubWeight : undefined,
+        hubVolume: view ? ledgerHubVolume : undefined,
         pickupAddress: pickupAddr || item.originHubEntity?.name || '',
         deliveryAddress:
           deliveryAddr ||
@@ -1534,8 +1620,12 @@ export class WarehouseService {
       ? 0
       : (normalizedHubStock ?? Math.max(0, normalizedTotalQty - totalOutbound));
 
-    const groupTotalWeight = round3(sum((it) => it.totalWeight));
-    const groupTotalVolume = round3(sum((it) => it.totalVolume));
+    const groupTotalWeight = round3(
+      sum((it) => it.totalWeight ?? it.remainingWeight ?? 0),
+    );
+    const groupTotalVolume = round3(
+      sum((it) => it.totalVolume ?? it.remainingVolume ?? 0),
+    );
     const groupExportedWeight = round3(sum((it) => it.exportedWeight || 0));
     const groupExportedVolume = round3(sum((it) => it.exportedVolume || 0));
     const groupPendingOutWeight = round3(
@@ -1553,21 +1643,23 @@ export class WarehouseService {
     const groupRemainingWeight =
       !hasPhysicalHubStock
         ? 0
-        : Math.max(
-            0,
-            round3(
-              groupTotalWeight - groupExportedWeight,
-            ),
-          );
+        : first.hubWeight !== undefined
+          ? Math.max(0, round3(sum((it) => Number(it.hubWeight) || 0)))
+          : Math.max(
+              0,
+              round3(
+                groupTotalWeight - groupExportedWeight,
+              ),
+            );
     const groupRemainingVolume =
       !hasPhysicalHubStock
         ? 0
-        : Math.max(
-            0,
-            round3(
-              groupTotalVolume - groupExportedVolume,
-            ),
-          );
+        : first.hubVolume !== undefined
+          ? Math.max(0, round3(sum((it) => Number(it.hubVolume) || 0)))
+          : Math.max(
+              0,
+              round3(groupTotalVolume - groupExportedVolume),
+            );
 
     // The warehouse list and its ALL/stored totals represent stock still held,
     // while completed and draft views keep their full order metrics.
@@ -1596,6 +1688,8 @@ export class WarehouseService {
       pendingOutboundVolume: groupPendingOutVolume,
       remainingWeight: groupRemainingWeight,
       remainingVolume: groupRemainingVolume,
+      hubWeight: groupRemainingWeight,
+      hubVolume: groupRemainingVolume,
       hubStock: normalizedHubStock,
       pendingOutboundQuantity: totalPendingOutbound,
       pendingOutboundTripCodes,
@@ -2755,31 +2849,31 @@ export class WarehouseService {
       );
       savedOrder.trips = [...(savedOrder.trips || []), savedTrip];
 
-      // 6. Ghi nhận giao dịch luân chuyển (TRANSFER) bốc lên xe hoặc nhận tại Hub (INBOUND)
-      await txRepo.save(
-        txRepo.create({
-          orderId: savedOrder.id,
-          type: isHubOutbound
-            ? InventoryTransactionType.TRANSFER
-            : InventoryTransactionType.INBOUND,
-          hubId: isHubOutbound ? originHubId : null,
-          tripId: savedTrip.id,
-          tripCode,
-          quantity: qty,
-          expectedQuantity: qty,
-          discrepancyQuantity: 0,
-          remainingQuantity: 0,
-          weight,
-          volume: vol,
-          licensePlate,
-          driverName,
-          notes: isHubOutbound
-            ? `Xuất thêm hàng từ ${originHubName} đi ${destinationHubName} trên xe ${licensePlate} (Chuyến ${tripCode})`
-            : `Bốc thêm hàng dọc đường tại ${pickupAddr} chở về ${destinationHubName} trên xe ${licensePlate} (Chuyến ${tripCode})`,
-          destination: deliveryAddr,
-          performedByUserId: user.id,
-        }),
-      );
+      // A roadside pickup is not warehouse inventory receipt. Keep it on the trip
+      // manifest only; the receiving Hub writes the first INBOUND ledger transaction
+      // when it actually accepts the cargo. Hub outbound additions do leave stock here.
+      if (isHubOutbound) {
+        await txRepo.save(
+          txRepo.create({
+            orderId: savedOrder.id,
+            type: InventoryTransactionType.TRANSFER,
+            hubId: originHubId,
+            tripId: savedTrip.id,
+            tripCode,
+            quantity: qty,
+            expectedQuantity: qty,
+            discrepancyQuantity: 0,
+            remainingQuantity: 0,
+            weight,
+            volume: vol,
+            licensePlate,
+            driverName,
+            notes: `Xuất thêm hàng từ ${originHubName} đi ${destinationHubName} trên xe ${licensePlate} (Chuyến ${tripCode})`,
+            destination: deliveryAddr,
+            performedByUserId: user.id,
+          }),
+        );
+      }
 
       // 7. Bảo đảm điểm dừng (TripStopEntity) cho kho xuất và kho đích
       if (destinationHubId) {
@@ -3179,105 +3273,9 @@ export class WarehouseService {
               }
 
               if (already) {
-                const requestedQty = Number(
-                  row.actualQuantity ?? row.totalQuantity,
+                throw new UnprocessableEntityException(
+                  `Phiếu nhập kho ${already.invoiceCode || ''} đã được ghi nhận và không thể sửa giao dịch lịch sử. Hãy lập phiếu điều chỉnh riêng nếu cần sửa số liệu.`,
                 );
-                if (requestedQty > 0) {
-                  const qtyDiff = requestedQty - Number(already.quantity);
-                  already.quantity = requestedQty;
-                  if (
-                    row.totalWeight !== undefined &&
-                    Number(row.totalWeight) >= 0
-                  ) {
-                    already.weight = Number(row.totalWeight);
-                  }
-                  if (
-                    row.totalVolume !== undefined &&
-                    Number(row.totalVolume) >= 0
-                  ) {
-                    already.volume = Number(row.totalVolume);
-                  }
-                  await txRepo.save(already);
-
-                  if (qtyDiff !== 0) {
-                    found.inboundQuantity = Math.max(
-                      0,
-                      (Number(found.inboundQuantity) || 0) + qtyDiff,
-                    );
-                    if (
-                      Number(found.inboundQuantity) >
-                      (Number(found.totalQuantity) || 0)
-                    ) {
-                      found.totalQuantity = Number(found.inboundQuantity);
-                    }
-                  }
-                  const outQty = Number(found.outboundQuantity) || 0;
-                  found.remainingQuantity = Math.max(
-                    0,
-                    Number(found.inboundQuantity) - outQty,
-                  );
-                  if (found.remainingQuantity === 0 && outQty > 0) {
-                    // 🛡️ Bảo toàn trạng thái đơn đã xuất kho
-                  } else if (found.remainingQuantity > 0) {
-                    found.status = 'INBOUND';
-                  }
-
-                  if (
-                    row.totalWeight !== undefined &&
-                    Number(row.totalWeight) >= 0
-                  ) {
-                    found.totalWeight = Number(row.totalWeight);
-                  }
-                  if (
-                    row.totalVolume !== undefined &&
-                    Number(row.totalVolume) >= 0
-                  ) {
-                    found.totalVolume = Number(row.totalVolume);
-                  }
-                  if (row.notes !== undefined) {
-                    found.notes = row.notes?.trim() || null;
-                  }
-                  await orderRepo.save(found);
-
-                  const existingTrip = await tripRepo.findOne({
-                    where: { orderId: found.id, tripCode: checkTripCode },
-                  });
-                  if (existingTrip) {
-                    existingTrip.quantityAllocated = requestedQty;
-                    if (
-                      row.totalWeight !== undefined &&
-                      Number(row.totalWeight) >= 0
-                    ) {
-                      existingTrip.weightAllocated = Number(row.totalWeight);
-                    }
-                    if (
-                      row.totalVolume !== undefined &&
-                      Number(row.totalVolume) >= 0
-                    ) {
-                      existingTrip.volumeAllocated = Number(row.totalVolume);
-                    }
-                    if (inboundPlate) existingTrip.licensePlate = inboundPlate;
-                    if (inboundDriver) existingTrip.driverName = inboundDriver;
-                    await tripRepo.save(existingTrip);
-                  }
-                }
-
-                let deliv = '';
-                if (found.route && found.route.includes('→')) {
-                  deliv = found.route.split('→')[1]?.trim() || '';
-                }
-                if (!deliv && found.notes) {
-                  const match = found.notes.match(/\[Giao khách:\s*([^\]]+)\]/);
-                  if (match) deliv = match[1].trim();
-                }
-                if (!deliv) {
-                  deliv = found.destinationHub || found.province || '—';
-                }
-                (found as any).deliveryAddress = deliv;
-                (found as any).unit = 'Kiện';
-                savedOrders.push(found);
-                if (checkTripCode) processedTripCodes.add(checkTripCode);
-                continue;
               }
             }
 
@@ -3334,20 +3332,22 @@ export class WarehouseService {
                       found.totalQuantity,
                     );
 
-            found.inboundQuantity =
-              (Number(found.inboundQuantity) || 0) + actualQty;
-            if (
-              Number(found.inboundQuantity) > (Number(found.totalQuantity) || 0)
-            ) {
-              found.totalQuantity = Number(found.inboundQuantity);
-              found.totalWeight =
-                Math.round(
-                  ((Number(found.totalWeight) || 0) + actualWeight) * 1000,
-                ) / 1000;
-              found.totalVolume =
-                Math.round(
-                  ((Number(found.totalVolume) || 0) + actualVolume) * 1000,
-                ) / 1000;
+            if (inTransit === null) {
+              found.inboundQuantity =
+                (Number(found.inboundQuantity) || 0) + actualQty;
+              if (
+                Number(found.inboundQuantity) > (Number(found.totalQuantity) || 0)
+              ) {
+                found.totalQuantity = Number(found.inboundQuantity);
+                found.totalWeight =
+                  Math.round(
+                    ((Number(found.totalWeight) || 0) + actualWeight) * 1000,
+                  ) / 1000;
+                found.totalVolume =
+                  Math.round(
+                    ((Number(found.totalVolume) || 0) + actualVolume) * 1000,
+                  ) / 1000;
+              }
             }
             const outQty = Number(found.outboundQuantity) || 0;
             found.remainingQuantity = Math.max(
@@ -4300,21 +4300,13 @@ export class WarehouseService {
           item?.weightToExport ??
             (qtyToExport === effectiveAvailable
               ? remWeightBefore
-              : this.proportional(
-                  remWeightBefore,
-                  qtyToExport,
-                  effectiveAvailable || order.totalQuantity,
-                )),
+              : Math.round((remWeightBefore * qtyToExport / effectiveAvailable) * 1000) / 1000),
         );
         const volume = Number(
           item?.volumeToExport ??
             (qtyToExport === effectiveAvailable
               ? remVolumeBefore
-              : this.proportional(
-                  remVolumeBefore,
-                  qtyToExport,
-                  effectiveAvailable || order.totalQuantity,
-                )),
+              : Math.round((remVolumeBefore * qtyToExport / effectiveAvailable) * 1000) / 1000),
         );
 
         const tripNotes = isTransferLine
@@ -4425,6 +4417,12 @@ export class WarehouseService {
             manager,
           );
         }
+        await this.snapshotTransferTripEtas(
+          manager,
+          tripCode,
+          originHubId,
+          dispatchDate,
+        );
       }
 
       for (const ord of saved) {
@@ -4484,6 +4482,71 @@ export class WarehouseService {
     return result;
   }
 
+  private async snapshotTransferTripEtas(
+    manager: EntityManager,
+    tripCode: string,
+    originHubId: number | null,
+    dispatchDate: string,
+  ): Promise<void> {
+    if (!originHubId) return;
+    const stops = await manager.query<
+      Array<{ id: number; hubId: number; stopType: string; stopSequence: number }>
+    >(
+      `SELECT id, "hubId", "stopType", "stopSequence"
+       FROM "trip_stop"
+       WHERE "tripCode" = $1 AND "deletedAt" IS NULL
+       ORDER BY "stopSequence" ASC, id ASC`,
+      [tripCode],
+    );
+    const originIndex = stops.findIndex(
+      (stop) => Number(stop.hubId) === originHubId && stop.stopType === 'ORIGIN',
+    );
+    const downstreamStops = stops.filter(
+      (stop, index) =>
+        stop.stopType !== 'ORIGIN' &&
+        (originIndex < 0 || index > originIndex),
+    );
+
+    for (const stop of downstreamStops) {
+      const configs = await manager.query<
+        Array<{ transitDays: number }>
+      >(
+        `SELECT "transitDays"
+         FROM "hub_transit_route_config"
+         WHERE "originHubId" = $1
+           AND "destinationHubId" = $2
+           AND "isActive" = TRUE
+           AND "deletedAt" IS NULL
+           AND EXISTS (
+             SELECT 1 FROM "hub" origin_hub
+             WHERE origin_hub.id = $1 AND origin_hub.level = 1
+           )
+           AND EXISTS (
+             SELECT 1 FROM "hub" destination_hub
+             WHERE destination_hub.id = $2 AND destination_hub.level = 1
+           )
+         LIMIT 1`,
+        [originHubId, Number(stop.hubId)],
+      );
+      const legDays = Number(configs[0]?.transitDays);
+      if (!Number.isInteger(legDays) || legDays < 1) continue;
+
+      const estimatedArrivalDate = addTransitDays(
+        dispatchDate,
+        legDays,
+      );
+      if (!estimatedArrivalDate) continue;
+
+      await manager.query(
+        `UPDATE "trip_stop"
+         SET "estimatedArrivalDate" = COALESCE("estimatedArrivalDate", $2::date),
+             "updatedAt" = NOW()
+         WHERE id = $1 AND "deletedAt" IS NULL`,
+        [Number(stop.id), estimatedArrivalDate],
+      );
+    }
+  }
+
   /**
    * Validates that `tripCode` is an outbound draft of the acting hub (planned lines only, no
    * dispatch invoice yet) and soft-deletes its planned lines. Trip stops are kept so the caller
@@ -4523,6 +4586,29 @@ export class WarehouseService {
     }
     await tripRepo.softDelete(lines.map((t) => t.id));
     return lines;
+  }
+
+  private async assertTransferTripDeletePermission(
+    manager: EntityManager,
+    tripCode: string,
+    user: UserEntity,
+    userHubId: number | null,
+  ): Promise<void> {
+    if (user?.role?.id === RoleEnum.SUPER_ADMIN) return;
+
+    const transferTrips = await manager.query(
+      `SELECT "originHubId" FROM "trip"
+       WHERE "tripCode" = $1 AND "type" = 'TRANSFER'
+       LIMIT 1 FOR UPDATE`,
+      [tripCode],
+    );
+    const originHubId = transferTrips[0]?.originHubId;
+    if (
+      transferTrips.length > 0 &&
+      (!userHubId || Number(originHubId) !== userHubId)
+    ) {
+      throw new ForbiddenException('trip luân chuyển, không được xóa');
+    }
   }
 
   /**
@@ -4771,21 +4857,13 @@ export class WarehouseService {
               item?.weightToExport ??
                 (qty === effectiveAvailable
                   ? draftRemWeightBefore
-                  : this.proportional(
-                      draftRemWeightBefore,
-                      qty,
-                      effectiveAvailable || order.totalQuantity,
-                    )),
+              : Math.round((draftRemWeightBefore * qty / effectiveAvailable) * 1000) / 1000),
             ),
             volumeAllocated: Number(
               item?.volumeToExport ??
                 (qty === effectiveAvailable
                   ? draftRemVolumeBefore
-                  : this.proportional(
-                      draftRemVolumeBefore,
-                      qty,
-                      effectiveAvailable || order.totalQuantity,
-                    )),
+              : Math.round((draftRemVolumeBefore * qty / effectiveAvailable) * 1000) / 1000),
             ),
             assignedByUserId: user.id,
             notes: isTransferLine
@@ -4850,6 +4928,12 @@ export class WarehouseService {
     }
     const userHubId = (await this.resolveUserHubId(user)) ?? null;
     await this.dataSource.transaction(async (manager) => {
+      await this.assertTransferTripDeletePermission(
+        manager,
+        tripCode,
+        user,
+        userHubId,
+      );
       const droppedLines = await this.discardOutboundDraftLines(
         manager,
         tripCode,
@@ -4930,6 +5014,12 @@ export class WarehouseService {
     }
 
     await this.dataSource.transaction(async (manager) => {
+      await this.assertTransferTripDeletePermission(
+        manager,
+        tripCode,
+        user,
+        userHubId,
+      );
       // Truy vấn danh sách các dòng chuyến xe nháp trước khi xóa
       const tripLinesToCancel = await manager.query(
         `SELECT t.id, t."orderId", t."quantityAllocated", o."orderCode", o."status" as "orderStatus"
@@ -5960,14 +6050,13 @@ export class WarehouseService {
     }
 
     if (userHubId && !isSuperAdmin) {
-      // Temporarily hide receiver-side transfer trips per request on 2026-12-09 10:45 (Asia/Saigon).
-      // Inbound customer trips remain visible; Super Admin audit views keep their existing behavior.
+      // Request: 2026-12-09 14:45 (Asia/Saigon).
+      // Hide active transfer trips from warehouse inbound boards; leave customer trips visible.
       where.push(`NOT EXISTS (
         SELECT 1
         FROM "trip" receiver_hidden_transfer
         WHERE receiver_hidden_transfer."tripCode" = ts."tripCode"
           AND receiver_hidden_transfer."type" = 'TRANSFER'
-          AND receiver_hidden_transfer."destinationHubId" = ts."hubId"
           AND receiver_hidden_transfer."deletedAt" IS NULL
       )`);
     }
@@ -6105,6 +6194,7 @@ export class WarehouseService {
               ts."stopType",
               ts."hubId",
               ts."processedAt",
+              TO_CHAR(ts."estimatedArrivalDate", 'YYYY-MM-DD') AS "estimatedArrivalDate",
               ts."updatedAt",
               ts."deletedAt",
               ts."processedByUserId",
@@ -6501,6 +6591,9 @@ export class WarehouseService {
         driverName: r.driverName || '',
         pickupDate: r.pickupDate || null,
         receiveDate: receiveDateStr,
+        estimatedArrivalDate: r.estimatedArrivalDate
+          ? String(r.estimatedArrivalDate).slice(0, 10)
+          : null,
         createdAt: firstTripRow?.createdAt || r.createdAt || null,
         updatedAt: confirmedAt || r.deletedAt || r.updatedAt || r.createdAt,
         confirmedAt,
@@ -6661,20 +6754,12 @@ export class WarehouseService {
         },
         order: { createdAt: 'DESC', id: 'DESC' },
       });
-      const tripInboundTxs =
-        scopedTxs.length > 0
-          ? scopedTxs
-          : resolvedUserHubId
-            ? await this.transactionRepository.find({
-                where: {
-                  tripCode,
-                  type: InventoryTransactionType.INBOUND,
-                  deletedAt: IsNull(),
-                },
-                order: { createdAt: 'DESC', id: 'DESC' },
-              })
-            : [];
+      // A receiving Hub's receipt is sourced only from that Hub's inbound ledger.
+      // Do not fall back to trip allocations or another Hub's transactions: the trip
+      // manifest can include cargo that never arrived at this stop.
+      const tripInboundTxs = scopedTxs;
       const inboundTx = tripInboundTxs[0] ?? null;
+
 
       if (!hasCompletedStop && !inboundTx) {
         throw new BadRequestException(
@@ -6702,7 +6787,12 @@ export class WarehouseService {
           trips[0].createdAt ||
           trips[0].pickupDate;
         const orderIds = Array.from(
-          new Set(trips.map((t) => t.orderId).filter(Boolean)),
+          new Set(
+            tripInboundTxs
+              .filter((tx) => Number(tx.quantity) > 0)
+              .map((tx) => Number(tx.orderId))
+              .filter((orderId) => Number.isInteger(orderId) && orderId > 0),
+          ),
         );
         for (const oid of orderIds) {
           const orderTxs = tripInboundTxs.filter(
@@ -6720,30 +6810,12 @@ export class WarehouseService {
             (sum, tx) => sum + (Number(tx.volume) || 0),
             0,
           );
-          const tripRow = trips.find((t) => Number(t.orderId) === Number(oid));
           if (txQty > 0) {
             qtyByOrderId.set(oid, txQty);
-          } else if (
-            tripRow?.quantityAllocated != null &&
-            Number(tripRow.quantityAllocated) > 0
-          ) {
-            qtyByOrderId.set(oid, Number(tripRow.quantityAllocated));
           }
-          if (txWeight > 0) {
+          if (txQty > 0) {
             weightByOrderId.set(oid, txWeight);
-          } else if (
-            tripRow?.weightAllocated != null &&
-            Number(tripRow.weightAllocated) > 0
-          ) {
-            weightByOrderId.set(oid, Number(tripRow.weightAllocated));
-          }
-          if (txVolume > 0) {
             volumeByOrderId.set(oid, txVolume);
-          } else if (
-            tripRow?.volumeAllocated != null &&
-            Number(tripRow.volumeAllocated) > 0
-          ) {
-            volumeByOrderId.set(oid, Number(tripRow.volumeAllocated));
           }
         }
         if (orderIds.length > 0) {
@@ -6880,14 +6952,8 @@ export class WarehouseService {
         deliveryAddress: deliv,
         accompanyingDocs: o.accompanyingDocs || 'KHÔNG CÓ',
         notes: o.notes || '',
-        weight:
-          tripWeight != null && tripWeight > 0
-            ? tripWeight
-            : Number(o.totalWeight) || 0,
-        volume:
-          tripVolume != null && tripVolume > 0
-            ? tripVolume
-            : Number(o.totalVolume) || 0,
+        weight: tripWeight != null ? tripWeight : Number(o.totalWeight) || 0,
+        volume: tripVolume != null ? tripVolume : Number(o.totalVolume) || 0,
       };
     });
 
@@ -7074,13 +7140,23 @@ export class WarehouseService {
       .map((t) => {
         const o = t.order;
         const mine = sums.filter((s) => Number(s.orderId) === o.id);
-        const loaded = mine
+        const loadedFromLedger = mine
           .filter(
             (s) =>
               s.type === InventoryTransactionType.TRANSFER ||
               s.type === InventoryTransactionType.OUTBOUND,
           )
           .reduce((a, s) => a + Number(s.qty), 0);
+        // Roadside pickup creates a trip allocation before it creates warehouse
+        // inventory. Until receipt, that allocation is the quantity on the truck.
+        const loaded =
+          loadedFromLedger > 0
+            ? loadedFromLedger
+            : o.status === 'IN_TRANSIT' &&
+                t.type === 'INBOUND' &&
+                Number(t.quantityAllocated) > 0
+              ? Number(t.quantityAllocated)
+              : 0;
         const receivedAll = mine
           .filter((s) => s.type === InventoryTransactionType.INBOUND)
           .reduce((a, s) => a + Number(s.qty), 0);
@@ -7503,7 +7579,10 @@ export class WarehouseService {
         const pendingInboundTripCodes = pendingInbound?.tripCodes ?? [];
         const hasPendingInboundTrip = pendingInboundTripCodes.length > 0;
         const baseStock = Number(
-          order.remainingQuantity ?? order.totalQuantity ?? 0,
+          (order as any).hubStock ??
+            order.remainingQuantity ??
+            order.totalQuantity ??
+            0,
         );
         const effectiveHubStock = Math.max(
           0,
@@ -8734,19 +8813,16 @@ export class WarehouseService {
   }
 
   /**
-   * ACID Transaction: Update package quantity of an active inventory transaction line.
-   * Only accessible by SUPER_ADMIN.
-   * Enforces invariant: newTotalInbound >= newTotalOutbound and recalculates running balances & sibling orders.
-   * Records immutable OrderActivityLog with action TRANSACTION_UPDATED.
+   * Legacy endpoint retained for compatibility; completed ledger rows are immutable.
    */
   async updateTransactionQuantity(
     transactionId: number,
-    newQuantity: number,
+    _newQuantity: number,
     user: UserEntity,
-    reason?: string,
-    bearerToken?: string | null,
-    newWeight?: number,
-    newVolume?: number,
+    _reason?: string,
+    _bearerToken?: string | null,
+    _newWeight?: number,
+    _newVolume?: number,
   ) {
     const roleId = Number(
       user?.role?.id || (typeof user?.role === 'number' ? user.role : 0),
@@ -8766,276 +8842,24 @@ export class WarehouseService {
       );
     }
 
-    const parsedQty = Number(newQuantity);
-    if (
-      !Number.isFinite(parsedQty) ||
-      parsedQty < 1 ||
-      !Number.isInteger(parsedQty)
-    ) {
-      throw new BadRequestException(
-        'Số lượng kiện điều chỉnh phải là số nguyên lớn hơn hoặc bằng 1.',
-      );
-    }
-
-    const hasWeight = newWeight !== undefined && newWeight !== null;
-    const hasVolume = newVolume !== undefined && newVolume !== null;
-    if (hasWeight !== hasVolume) {
-      throw new BadRequestException('Vui lòng nhập đủ cả kg và m³.');
-    }
-    const parsedWeight = hasWeight ? Number(newWeight) : undefined;
-    const parsedVolume = hasVolume ? Number(newVolume) : undefined;
-    if (
-      (parsedWeight !== undefined &&
-        (!Number.isFinite(parsedWeight) || parsedWeight <= 0)) ||
-      (parsedVolume !== undefined &&
-        (!Number.isFinite(parsedVolume) || parsedVolume <= 0))
-    ) {
-      throw new BadRequestException('Kg và m³ phải là số lớn hơn 0.');
-    }
-
-    const auditReason =
-      reason?.trim() || 'Admin điều chỉnh số lượng kiện giao dịch kho';
-    const userWithHub = await this.loadUserWithHub(user);
-    const actorEmail = userWithHub.email;
-    const actorUserId = Number(userWithHub.id);
-    const actorRole =
-      (typeof userWithHub.role === 'object'
-        ? userWithHub.role?.name
-        : userWithHub.role) || 'SUPER_ADMIN';
-
-    return this.dataSource.transaction(async (manager) => {
-      const txRepo = manager.getRepository(OrderInventoryTransactionEntity);
-      const orderRepo = manager.getRepository(OrderEntity);
-      const tripRepo = manager.getRepository(TripEntity);
-
-      const tx = await txRepo.findOne({
-        where: { id: transactionId },
-        relations: ['order', 'hub'],
-        withDeleted: true,
-      });
-
-      if (tx) await this.lockOrdersForInventory(manager, [tx.orderId]);
-
-      if (!tx) {
-        throw new NotFoundException(
-          'Không tìm thấy giao dịch kho cần điều chỉnh.',
-        );
-      }
-
-      if (tx.deletedAt) {
-        throw new BadRequestException(
-          'Không thể điều chỉnh số lượng trên dòng giao dịch đã bị xóa. Vui lòng hoàn tác dòng xóa trước.',
-        );
-      }
-
-      const order = await orderRepo.findOne({
-        where: { id: tx.orderId },
-      });
-
-      if (!order) {
-        throw new NotFoundException(
-          `Không tìm thấy đơn hàng liên kết (orderId: ${tx.orderId}).`,
-        );
-      }
-
-      await this.lockOrdersForInventory(manager, [], [order.orderCode.trim()]);
-
-      const oldTxQuantity = Number(tx.quantity) || 0;
-      const oldTxWeight = Number(tx.weight) || 0;
-      const oldTxVolume = Number(tx.volume) || 0;
-      const nextWeight = parsedWeight ?? oldTxWeight;
-      const nextVolume = parsedVolume ?? oldTxVolume;
-      const metricDeltaWeight =
-        tx.type === 'INBOUND' ? nextWeight - oldTxWeight : 0;
-      const metricDeltaVolume =
-        tx.type === 'INBOUND' ? nextVolume - oldTxVolume : 0;
-      const nextOrderTotalWeight = Math.max(
-        0,
-        (Number(order.totalWeight) || 0) + metricDeltaWeight,
-      );
-      const nextOrderTotalVolume = Math.max(
-        0,
-        (Number(order.totalVolume) || 0) + metricDeltaVolume,
-      );
-
-      // Update quantity and proportional metrics atomically.
-      await txRepo.update(transactionId, {
-        quantity: parsedQty,
-        weight: nextWeight,
-        volume: nextVolume,
-      });
-
-      // Query all active transactions for this orderCode
-      const siblingOrders = await orderRepo.find({
-        where: { orderCode: order.orderCode.trim() },
-        select: ['id'],
-      });
-      const siblingOrderIds = siblingOrders.map((o) => o.id);
-
-      const activeTxs = await txRepo.find({
-        where: { orderId: In(siblingOrderIds) },
-        order: { createdAt: 'ASC', id: 'ASC' },
-      });
-
-      const newTotalInbound = activeTxs
-        .filter((t) => t.type === 'INBOUND')
-        .reduce((sum, t) => sum + (Number(t.quantity) || 0), 0);
-
-      const newTotalOutbound = activeTxs
-        .filter((t) => t.type === 'OUTBOUND' || t.type === 'TRANSFER')
-        .reduce((sum, t) => sum + (Number(t.quantity) || 0), 0);
-
-      if (newTotalInbound < newTotalOutbound) {
-        throw new BadRequestException(
-          `Không thể điều chỉnh thành ${parsedQty} kiện vì sẽ gây âm kho! (Tổng nhập sau điều chỉnh: ${newTotalInbound} kiện, nhưng tổng xuất đã là: ${newTotalOutbound} kiện).`,
-        );
-      }
-
-      // Update chronological running balance on each active transaction
-      let runningStock = 0;
-      for (const activeTx of activeTxs) {
-        const q = Number(activeTx.quantity) || 0;
-        if (activeTx.type === 'INBOUND') {
-          runningStock += q;
-        } else {
-          runningStock = Math.max(0, runningStock - q);
-        }
-        if (Number(activeTx.remainingQuantity) !== runningStock) {
-          await txRepo.update(activeTx.id, { remainingQuantity: runningStock });
-        }
-      }
-
-      // Sync TripEntity.quantityAllocated if linked to a tripCode
-      if (tx.tripCode) {
-        const matchingTrips = await tripRepo.find({
-          where: {
-            orderId: In(siblingOrderIds),
-            tripCode: tx.tripCode,
-          },
-        });
-        for (const mt of matchingTrips) {
-          await tripRepo.update(mt.id, {
-            quantityAllocated: parsedQty,
-            weightAllocated: nextWeight,
-            volumeAllocated: nextVolume,
-          });
-        }
-      }
-
-      const newRemaining = Math.max(0, newTotalInbound - newTotalOutbound);
-      let newStatus = order.status;
-      if (newTotalInbound === 0) {
-        newStatus = 'PENDING';
-      } else if (newRemaining === 0 && newTotalOutbound > 0) {
-        newStatus = 'COMPLETED_OUTBOUND';
-      } else if (newTotalOutbound > 0 && newRemaining > 0) {
-        newStatus = 'PARTIALLY_DELIVERED';
-      } else {
-        newStatus = 'STORED';
-      }
-
-      const oldValues = {
-        totalQuantity: order.totalQuantity,
-        inboundQuantity: order.inboundQuantity,
-        outboundQuantity: order.outboundQuantity,
-        remainingQuantity: order.remainingQuantity,
-        totalWeight: order.totalWeight,
-        totalVolume: order.totalVolume,
-        status: order.status,
-        transactionId: tx.id,
-        transactionType: tx.type,
-        quantity: oldTxQuantity,
-        weight: oldTxWeight,
-        volume: oldTxVolume,
-      };
-
-      for (const sibId of siblingOrderIds) {
-        await orderRepo.update(sibId, {
-          totalQuantity: newTotalInbound,
-          inboundQuantity: newTotalInbound,
-          outboundQuantity: newTotalOutbound,
-          remainingQuantity: newRemaining,
-          totalWeight: nextOrderTotalWeight,
-          totalVolume: nextOrderTotalVolume,
-          status: newStatus,
-          updatedAt: new Date(),
-        });
-      }
-
-      const newValues = {
-        totalQuantity: newTotalInbound,
-        inboundQuantity: newTotalInbound,
-        outboundQuantity: newTotalOutbound,
-        remainingQuantity: newRemaining,
-        totalWeight: nextOrderTotalWeight,
-        totalVolume: nextOrderTotalVolume,
-        status: newStatus,
-        transactionId: tx.id,
-        transactionType: tx.type,
-        oldQuantity: oldTxQuantity,
-        quantity: parsedQty,
-        oldWeight: oldTxWeight,
-        weight: nextWeight,
-        oldVolume: oldTxVolume,
-        volume: nextVolume,
-      };
-
-      await this.activityLogService.logActivity(
-        {
-          orderId: order.id,
-          orderCode: order.orderCode,
-          action: OrderActivityAction.TRANSACTION_UPDATED,
-          actorUserId,
-          actorEmail,
-          actorRole,
-          hubId: Number(
-            tx.hubId || order.currentHubId || order.originHubId || 0,
-          ),
-          hubName: tx.hub?.name || order.originHub || 'N/A Hub',
-          tripCode: tx.tripCode || null,
-          quantity: parsedQty,
-          reason: auditReason,
-          bearerToken: bearerToken ?? null,
-          oldValues,
-          newValues,
-          metadata: {
-            transactionId: tx.id,
-            invoiceCode: tx.invoiceCode,
-            licensePlate: tx.licensePlate,
-            driverName: tx.driverName,
-            txType: tx.type,
-            oldQuantity: oldTxQuantity,
-            newQuantity: parsedQty,
-            oldWeight: oldTxWeight,
-            newWeight: nextWeight,
-            oldVolume: oldTxVolume,
-            newVolume: nextVolume,
-          },
-        },
-        manager,
-      );
-
-      return {
-        success: true,
-        message: `Đã điều chỉnh giao dịch #${transactionId} (${tx.type}: ${oldTxQuantity} → ${parsedQty} kiện, ${oldTxVolume} → ${nextVolume} m³, ${oldTxWeight} → ${nextWeight} kg). Tồn kho đã được cân bằng lại.`,
-        transactionId,
-        orderCode: order.orderCode,
-        oldQuantity: oldTxQuantity,
-        quantity: parsedQty,
-        oldWeight: oldTxWeight,
-        weight: nextWeight,
-        oldVolume: oldTxVolume,
-        volume: nextVolume,
-        inboundQuantity: newTotalInbound,
-        outboundQuantity: newTotalOutbound,
-        remainingQuantity: newRemaining,
-      };
+    const txRepo = this.dataSource.getRepository(OrderInventoryTransactionEntity);
+    const tx = await txRepo.findOne({
+      where: { id: transactionId },
+      withDeleted: true,
     });
+    if (!tx) {
+      throw new NotFoundException('Không tìm thấy giao dịch kho cần điều chỉnh.');
+    }
+    if (tx.deletedAt) {
+      throw new BadRequestException(
+        'Không thể điều chỉnh dòng giao dịch đã bị xóa. Hãy khôi phục dòng trước.',
+      );
+    }
+    throw new BadRequestException(
+      'Lịch sử giao dịch kho đã xác nhận không thể sửa trực tiếp. Hãy điều chỉnh thông số đơn hàng để tạo phiếu DCH mới.',
+    );
   }
 
-  /**
-   * Get all chronological order inventory transactions (including soft-deleted).
-   */
   async getOrderTransactions(orderCode: string, user?: UserEntity) {
     const orderRepo = this.dataSource.getRepository(OrderEntity);
     const txRepo = this.dataSource.getRepository(
@@ -9109,38 +8933,46 @@ export class WarehouseService {
       isDeleted: !!t.deletedAt,
     }));
 
-    // Map running balance on active transactions
+    // Map running balance independently per Hub while preserving the immutable invoice history.
     const round3Metric = (n: number) => Math.round(n * 1000) / 1000;
-    let running = 0;
-    let runningWeight = 0;
-    let runningVolume = 0;
+    const balancesByHub = new Map<number, { quantity: number; weight: number; volume: number }>();
     let totalInWeight = 0;
     let totalInVolume = 0;
     let totalOutWeight = 0;
     let totalOutVolume = 0;
+    let totalAdjustmentWeight = 0;
+    let totalAdjustmentVolume = 0;
 
     const transactions = rawTxs.map((tx) => {
       const isDeleted = !!tx.deletedAt;
       const isIn = tx.type === 'INBOUND';
+      const isAdjustment = tx.type === InventoryTransactionType.ADJUSTMENT;
       const q = Number(tx.quantity) || 0;
       const w = Number(tx.weight) || 0;
       const v = Number(tx.volume) || 0;
+      const hubKey = Number(tx.hubId ?? 0);
+      const balance = balancesByHub.get(hubKey) ?? { quantity: 0, weight: 0, volume: 0 };
       if (!isDeleted) {
         if (isIn) {
-          running += q;
-          runningWeight = round3Metric(runningWeight + w);
-          runningVolume = round3Metric(runningVolume + v);
+          balance.quantity += q;
+          balance.weight = round3Metric(balance.weight + w);
+          balance.volume = round3Metric(balance.volume + v);
           totalInWeight = round3Metric(totalInWeight + w);
           totalInVolume = round3Metric(totalInVolume + v);
+        } else if (isAdjustment) {
+          balance.quantity += q;
+          balance.weight = round3Metric(balance.weight + w);
+          balance.volume = round3Metric(balance.volume + v);
+          totalAdjustmentWeight = round3Metric(totalAdjustmentWeight + w);
+          totalAdjustmentVolume = round3Metric(totalAdjustmentVolume + v);
         } else {
-          running = Math.max(0, running - q);
+          balance.quantity -= q;
           totalOutWeight = round3Metric(totalOutWeight + w);
           totalOutVolume = round3Metric(totalOutVolume + v);
-          runningWeight =
-            running <= 0 ? 0 : Math.max(0, round3Metric(runningWeight - w));
-          runningVolume =
-            running <= 0 ? 0 : Math.max(0, round3Metric(runningVolume - v));
+          balance.weight = round3Metric(balance.weight - w);
+          balance.volume = round3Metric(balance.volume - v);
         }
+        balancesByHub.set(hubKey, balance);
       }
       return {
         id: tx.id,
@@ -9149,6 +8981,7 @@ export class WarehouseService {
         invoiceCode: tx.invoiceCode,
         hubId: tx.hubId,
         hubName: tx.hub?.name || null,
+        discrepancyReason: tx.discrepancyReason || null,
         tripCode: tx.tripCode,
         licensePlate: tx.licensePlate,
         driverName: tx.driverName,
@@ -9161,9 +8994,9 @@ export class WarehouseService {
         deletedAt: tx.deletedAt,
         createdAt: tx.createdAt,
         isDeleted,
-        cumulativeStock: isDeleted ? null : running,
-        cumulativeWeight: isDeleted ? null : runningWeight,
-        cumulativeVolume: isDeleted ? null : runningVolume,
+        cumulativeStock: isDeleted ? null : balance.quantity,
+        cumulativeWeight: isDeleted ? null : balance.weight,
+        cumulativeVolume: isDeleted ? null : balance.volume,
       };
     });
 
@@ -9180,20 +9013,17 @@ export class WarehouseService {
       roleName === 'ADMIN';
 
     const effectiveInWeight = round3Metric(
-      Math.max(Number(order.totalWeight) || 0, totalInWeight),
+      totalInWeight + totalAdjustmentWeight,
     );
     const effectiveInVolume = round3Metric(
-      Math.max(Number(order.totalVolume) || 0, totalInVolume),
+      totalInVolume + totalAdjustmentVolume,
     );
-    const effectiveRemQty = Number(order.remainingQuantity) || 0;
-    const effectiveRemWeight =
-      effectiveRemQty <= 0
-        ? 0
-        : Math.max(0, round3Metric(effectiveInWeight - totalOutWeight));
-    const effectiveRemVolume =
-      effectiveRemQty <= 0
-        ? 0
-        : Math.max(0, round3Metric(effectiveInVolume - totalOutVolume));
+    const effectiveRemWeight = round3Metric(
+      [...balancesByHub.values()].reduce((sum, balance) => sum + balance.weight, 0),
+    );
+    const effectiveRemVolume = round3Metric(
+      [...balancesByHub.values()].reduce((sum, balance) => sum + balance.volume, 0),
+    );
 
     return {
       userRole: isSuperAdmin ? 'SUPER_ADMIN' : roleName || null,

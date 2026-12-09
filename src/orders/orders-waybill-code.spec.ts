@@ -41,7 +41,14 @@ const makeRepo = (overrides: Record<string, any> = {}) => ({
     .mockImplementation((data) =>
       Promise.resolve({ id: data.id ?? 101, ...data }),
     ),
+  update: jest.fn().mockResolvedValue({ affected: 1 }),
   query: jest.fn().mockResolvedValue([]),
+  createQueryBuilder: jest.fn().mockReturnValue({
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    setLock: jest.fn().mockReturnThis(),
+    getMany: jest.fn().mockResolvedValue([]),
+  }),
   ...overrides,
 });
 
@@ -387,28 +394,183 @@ describe('Orders & Warehouse — waybill code, Master Contract & operational led
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('should write an ADJUSTMENT invoice with the audit reason on admin override', async () => {
-      orderRepo.findOne.mockResolvedValue({ ...lockedOrder });
+    it('should write only the changed metric delta at the selected Hub', async () => {
+      orderRepo.findOne.mockResolvedValue({
+        ...lockedOrder,
+        totalQuantity: 10,
+        totalWeight: 100,
+        totalVolume: 1,
+        remainingQuantity: 10,
+      });
+      manager.query.mockResolvedValue([{ id: 5 }]);
+      const transactions = [
+        { id: 31, orderId: 5, hubId: 1, type: 'INBOUND', quantity: 10, weight: 100, volume: 1 },
+        { id: 32, orderId: 5, hubId: 1, type: 'OUTBOUND', quantity: 4, weight: 40, volume: 0.4 },
+      ];
+      txRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue(transactions),
+      });
+      orderRepo.find.mockResolvedValue([{ id: 5 }]);
+      ledgerService.getPendingOutboundAllocation.mockResolvedValue({
+        pendingQty: 0,
+        pendingWeight: 0,
+        pendingVolume: 0,
+      });
       const saved = await ordersService.adminOverride(
         5,
         {
           auditReason: 'Khách báo sai số kiện',
           warehouseHubId: 1,
-          totalQuantity: 18,
+          totalQuantity: 12,
         } as any,
         adminUser,
       );
 
-      expect(saved.totalQuantity).toBe(18);
-      expect(saved.remainingQuantity).toBe(20);
+      expect(saved.totalQuantity).toBe(12);
+      expect(saved.totalWeight).toBe(100);
+      expect(saved.totalVolume).toBe(1);
       expect(txRepo.create).toHaveBeenCalledWith(
         expect.objectContaining({
           type: InventoryTransactionType.ADJUSTMENT,
           invoiceCode: 'DCH-SYS-2610-001',
-          quantity: 0,
+          hubId: 1,
+          quantity: 2,
+          weight: 0,
+          volume: 0,
+          remainingQuantity: 8,
           discrepancyReason: 'Khách báo sai số kiện',
         }),
       );
+      expect(orderRepo.update).toHaveBeenCalledWith(
+        5,
+        expect.objectContaining({ totalQuantity: 12 }),
+      );
+      expect(transactions[0]).toEqual(
+        expect.objectContaining({ type: 'INBOUND', quantity: 10, weight: 100, volume: 1 }),
+      );
+      expect(transactions[1]).toEqual(
+        expect.objectContaining({ type: 'OUTBOUND', quantity: 4, weight: 40, volume: 0.4 }),
+      );
+    });
+
+    it('should record a weight-only adjustment without changing quantity or volume', async () => {
+      orderRepo.findOne.mockResolvedValue({ ...lockedOrder });
+      manager.query.mockResolvedValue([{ id: 5 }]);
+      txRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 31, orderId: 5, hubId: 1, type: 'INBOUND', quantity: 20, weight: 450, volume: 2.5 },
+        ]),
+      });
+      orderRepo.find.mockResolvedValue([{ id: 5 }]);
+      ledgerService.getPendingOutboundAllocation.mockResolvedValue({
+        pendingQty: 0, pendingWeight: 0, pendingVolume: 0,
+      });
+
+      const saved = await ordersService.adminOverride(
+        5,
+        { auditReason: 'Điều chỉnh kg', warehouseHubId: 1, totalWeight: 451 } as any,
+        adminUser,
+      );
+
+      expect(saved.totalQuantity).toBe(20);
+      expect(saved.totalWeight).toBe(451);
+      expect(saved.totalVolume).toBe(2.5);
+      expect(txRepo.create).toHaveBeenCalledWith(expect.objectContaining({
+        quantity: 0,
+        weight: 1,
+        volume: 0,
+      }));
+    });
+
+    it('should record a volume-only adjustment without changing quantity or weight', async () => {
+      orderRepo.findOne.mockResolvedValue({ ...lockedOrder });
+      manager.query.mockResolvedValue([{ id: 5 }]);
+      txRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 31, orderId: 5, hubId: 1, type: 'INBOUND', quantity: 20, weight: 450, volume: 2.5 },
+        ]),
+      });
+      orderRepo.find.mockResolvedValue([{ id: 5 }]);
+      ledgerService.getPendingOutboundAllocation.mockResolvedValue({
+        pendingQty: 0, pendingWeight: 0, pendingVolume: 0,
+      });
+
+      const saved = await ordersService.adminOverride(
+        5,
+        { auditReason: 'Điều chỉnh m³', warehouseHubId: 1, totalVolume: 2.6 } as any,
+        adminUser,
+      );
+
+      expect(saved.totalQuantity).toBe(20);
+      expect(saved.totalWeight).toBe(450);
+      expect(saved.totalVolume).toBe(2.6);
+      expect(txRepo.create).toHaveBeenCalledWith(expect.objectContaining({
+        quantity: 0,
+        weight: 0,
+        volume: expect.closeTo(0.1, 5),
+      }));
+    });
+
+    it('should validate only the stock dimension being adjusted', async () => {
+      orderRepo.findOne.mockResolvedValue({
+        ...lockedOrder,
+        totalQuantity: 10,
+        totalWeight: 100,
+        totalVolume: 1,
+      });
+      manager.query.mockResolvedValue([{ id: 5 }]);
+      txRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 31, orderId: 5, hubId: 1, type: 'INBOUND', quantity: 10, weight: 0, volume: 0 },
+          { id: 32, orderId: 5, hubId: 1, type: 'OUTBOUND', quantity: 10, weight: 0, volume: 0 },
+        ]),
+      });
+      orderRepo.find.mockResolvedValue([{ id: 5 }]);
+      ledgerService.getPendingOutboundAllocation.mockResolvedValue({
+        pendingQty: 5,
+        pendingWeight: 0,
+        pendingVolume: 0,
+      });
+
+      await expect(
+        ordersService.adminOverride(
+          5,
+          { auditReason: 'Điều chỉnh riêng khối lượng', warehouseHubId: 1, totalWeight: 101 } as any,
+          adminUser,
+        ),
+      ).resolves.toEqual(expect.objectContaining({ totalWeight: 101 }));
+    });
+    it('should reject a negative package delta that exceeds stock at the selected Hub', async () => {
+      orderRepo.findOne.mockResolvedValue({ ...lockedOrder, totalQuantity: 20 });
+      manager.query.mockResolvedValue([{ id: 5 }]);
+      orderRepo.find.mockResolvedValue([{ id: 5 }]);
+      txRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 31, orderId: 5, hubId: 1, type: 'INBOUND', quantity: 10, weight: 100, volume: 1 },
+          { id: 32, orderId: 5, hubId: 1, type: 'OUTBOUND', quantity: 4, weight: 40, volume: 0.4 },
+        ]),
+      });
+      orderRepo.save.mockClear();
+
+      await expect(
+        ordersService.adminOverride(
+          5,
+          { auditReason: 'Điều chỉnh lại kiện', warehouseHubId: 1, totalQuantity: 1 } as any,
+          adminUser,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+      expect(orderRepo.save).not.toHaveBeenCalled();
+      expect(txRepo.save).not.toHaveBeenCalled();
     });
 
     it('should allow admin override for every order status', async () => {
@@ -419,6 +581,7 @@ describe('Orders & Warehouse — waybill code, Master Contract & operational led
         'COMPLETED_INBOUND',
       ]) {
         orderRepo.findOne.mockResolvedValue({ ...lockedOrder, status });
+        manager.query.mockResolvedValue([{ id: 5 }]);
 
         await expect(
           ordersService.adminOverride(
@@ -436,6 +599,7 @@ describe('Orders & Warehouse — waybill code, Master Contract & operational led
 
     it('should never change the order code through admin override', async () => {
       orderRepo.findOne.mockResolvedValue({ ...lockedOrder });
+      manager.query.mockResolvedValue([{ id: 5 }]);
 
       const saved = await ordersService.adminOverride(
         5,
@@ -456,6 +620,7 @@ describe('Orders & Warehouse — waybill code, Master Contract & operational led
 
     it('should update pickup and delivery addresses independently without changing the order code', async () => {
       orderRepo.findOne.mockResolvedValue({ ...lockedOrder });
+      manager.query.mockResolvedValue([{ id: 5 }]);
 
       const saved = await ordersService.adminOverride(
         5,
@@ -479,8 +644,17 @@ describe('Orders & Warehouse — waybill code, Master Contract & operational led
       );
     });
 
-    it('should reject admin override when the selected warehouse is not holding the order', async () => {
+    it('should allow selecting a Hub other than the order currentHub for adjustment', async () => {
       orderRepo.findOne.mockResolvedValue({ ...lockedOrder });
+      manager.query.mockResolvedValue([{ id: 5 }]);
+      hubRepo.findOne.mockResolvedValue({ ...hub, id: 2, name: 'Polaris Hub' });
+      orderRepo.find.mockResolvedValue([{ id: 5 }]);
+      ledgerService.getPendingOutboundAllocation.mockResolvedValue({ pendingQty: 0 });
+      txRepo.createQueryBuilder.mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+      });
 
       await expect(
         ordersService.adminOverride(
@@ -492,11 +666,12 @@ describe('Orders & Warehouse — waybill code, Master Contract & operational led
           } as any,
           adminUser,
         ),
-      ).rejects.toThrow(ForbiddenException);
+      ).resolves.toEqual(expect.objectContaining({ totalWeight: 451 }));
     });
 
     it('should reject a no-op change on admin override', async () => {
       orderRepo.findOne.mockResolvedValue({ ...lockedOrder });
+      manager.query.mockResolvedValue([{ id: 5 }]);
       await expect(
         ordersService.adminOverride(
           5,
