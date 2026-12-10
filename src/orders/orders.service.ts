@@ -79,6 +79,7 @@ import { OrderCodeService } from './order-code.service';
 import { OrderActivityLogService } from './order-activity-log.service';
 import { OrderActivityAction } from './infrastructure/persistence/relational/entities/order-activity-log.entity';
 import { WarehouseService } from './warehouse.service';
+import { SuperAdminInterventionAuditEntity } from './infrastructure/persistence/relational/entities/super-admin-intervention-audit.entity';
 
 @Injectable()
 export class OrdersService {
@@ -603,6 +604,7 @@ export class OrdersService {
     dto: AdminOverrideOrderDto,
     admin: UserEntity,
     bearerToken?: string | null,
+    summaryOnlyActivity = false,
   ): Promise<OrderEntity> {
     if (admin?.role?.id !== RoleEnum.SUPER_ADMIN) {
       throw new ForbiddenException(
@@ -625,6 +627,7 @@ export class OrdersService {
       );
     }
 
+    let affectedHubIds: number[] = [];
     const savedOrder = await this.dataSource.transaction(async (manager) => {
       const orderRepo = manager.getRepository(OrderEntity);
       const txRepo = manager.getRepository(OrderInventoryTransactionEntity);
@@ -634,6 +637,9 @@ export class OrdersService {
       if (!order) {
         throw new NotFoundException('Không tìm thấy đơn hàng cần điều chỉnh.');
       }
+      const originalHubIds = [order.originHubId, order.currentHubId, order.destinationHubId]
+        .map(Number)
+        .filter((hubId) => Number.isInteger(hubId) && hubId > 0);
       const lockedSiblingIds = await manager.query(
         `SELECT "id" FROM "order" WHERE TRIM("orderCode") = $1 AND "deletedAt" IS NULL ORDER BY "id" FOR UPDATE`,
         [order.orderCode.trim()],
@@ -1082,13 +1088,40 @@ export class OrdersService {
           hubId: Number(auditHubId),
           hubName: saved.originHub || 'N/A Hub',
           reason: auditReason,
-          bearerToken: bearerToken ?? null,
-          oldValues: { ...currentVals, ...oldMetricValues },
-          newValues: { ...dto },
-          metadata: { changes, invoiceCode },
+          bearerToken: summaryOnlyActivity ? null : bearerToken ?? null,
+          oldValues: summaryOnlyActivity ? {} : { ...currentVals, ...oldMetricValues },
+          newValues: summaryOnlyActivity ? { changedFieldCount: changes.length } : { ...dto },
+          metadata: summaryOnlyActivity ? { changedFieldCount: changes.length } : { changes, invoiceCode },
         },
         manager,
       );
+
+      await manager.getRepository(SuperAdminInterventionAuditEntity).save({
+        entityType: 'ORDER',
+        subjectId: saved.id,
+        subjectCode: saved.orderCode,
+        action: 'UPDATE_FIELDS',
+        actorUserId: Number(admin.id),
+        actorEmail: admin.email || 'admin@example.com',
+        actorRole: 'SUPER_ADMIN',
+        reason: auditReason,
+        beforeData: { ...currentVals, ...oldMetricValues },
+        afterData: {
+          totalQuantity: saved.totalQuantity,
+          totalWeight: saved.totalWeight,
+          totalVolume: saved.totalVolume,
+          goodsDescription: saved.goodsDescription,
+          originHubId: saved.originHubId,
+          destinationHubId: saved.destinationHubId,
+          route: saved.route,
+          province: saved.province,
+          notes: saved.notes,
+          accompanyingDocs: saved.accompanyingDocs,
+          externalNote: saved.externalNote,
+          isExternalVehicleNeeded: saved.isExternalVehicleNeeded,
+        },
+        impact: { changedFields: changes, adjustmentInvoiceCode: invoiceCode },
+      });
 
       try {
         await Promise.all([
@@ -1101,6 +1134,28 @@ export class OrdersService {
         );
       }
 
+      // Refresh only summaries for Hubs that can contain this waybill. Refreshing
+      // every active Hub scans up to 100,000 grouped rows per status and made the
+      // admin intervention PATCH hold its response after the transaction committed.
+      const relatedHubRows = await manager.query(
+        `SELECT DISTINCT hub_id AS "hubId" FROM (
+          SELECT "originHubId" AS hub_id FROM "order" WHERE TRIM("orderCode") = $1
+          UNION SELECT "currentHubId" FROM "order" WHERE TRIM("orderCode") = $1
+          UNION SELECT "destinationHubId" FROM "order" WHERE TRIM("orderCode") = $1
+          UNION SELECT tx."hubId" FROM "order_inventory_transaction" tx
+            JOIN "order" o ON o.id = tx."orderId" WHERE TRIM(o."orderCode") = $1 AND tx."hubId" IS NOT NULL
+          UNION SELECT t."originHubId" FROM "trip" t
+            JOIN "order" o ON o.id = t."orderId" WHERE TRIM(o."orderCode") = $1 AND t."originHubId" IS NOT NULL
+          UNION SELECT t."destinationHubId" FROM "trip" t
+            JOIN "order" o ON o.id = t."orderId" WHERE TRIM(o."orderCode") = $1 AND t."destinationHubId" IS NOT NULL
+        ) refs WHERE hub_id IS NOT NULL`,
+        [saved.orderCode.trim()],
+      );
+      affectedHubIds = [...new Set([
+        ...originalHubIds,
+        ...relatedHubRows.map((row: { hubId: number | string }) => Number(row.hubId)),
+      ])].filter((hubId) => Number.isInteger(hubId) && hubId > 0);
+
       return saved;
     });
     if (
@@ -1108,12 +1163,27 @@ export class OrdersService {
       dto.totalWeight !== undefined ||
       dto.totalVolume !== undefined
     ) {
-      try {
-        await this.warehouseService.refreshAllHubOrderSummaries('MANUAL');
-      } catch (error) {
+      const refreshRelatedHubSummaries = async () => {
+        for (const hubId of affectedHubIds) {
+          await this.warehouseService.refreshHubOrderSummary(hubId, 'MANUAL');
+        }
+      };
+      const reportRefreshFailure = (error: unknown) => {
         this.logger.warn(
           `Hub summary refresh after order adjustment failed for ${savedOrder.orderCode}: ${(error as Error)?.message}`,
         );
+      };
+      if (summaryOnlyActivity) {
+        // Derived Hub snapshots are refreshed after the successful response for
+        // the intervention API. Their all-status aggregation can be expensive;
+        // it must not leave the committed mutation looking indefinitely pending.
+        void refreshRelatedHubSummaries().catch(reportRefreshFailure);
+      } else {
+        try {
+          await refreshRelatedHubSummaries();
+        } catch (error) {
+          reportRefreshFailure(error);
+        }
       }
     }
     return savedOrder;
