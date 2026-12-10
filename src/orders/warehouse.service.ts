@@ -6420,6 +6420,18 @@ export class WarehouseService {
                 (sum, tx) => sum + (Number(tx.quantity) || 0),
                 0,
               );
+              const receivedHere = orderTripTxs
+                .filter(
+                  (tx) =>
+                    userHubId != null &&
+                    tx.hubId != null &&
+                    Number(tx.hubId) === Number(userHubId),
+                )
+                .reduce((sum, tx) => sum + (Number(tx.quantity) || 0), 0);
+              const effectiveReceivedHere = getEffectiveReceivedAtViewerHub({
+                receivedHere,
+                receivedAll: txQtySum,
+              });
               const txWeightSum = orderTripTxs.reduce(
                 (sum, tx) => sum + (Number(tx.weight) || 0),
                 0,
@@ -6458,6 +6470,8 @@ export class WarehouseService {
                 quantity: tripQty,
                 tripInboundQuantity: tripQty,
                 receivedQuantity: txQtySum > 0 ? txQtySum : undefined,
+                receivedHereQuantity: effectiveReceivedHere,
+                isReceivedHere: effectiveReceivedHere > 0,
                 quantityAllocated: tripQty,
                 inboundQuantity: tripQty,
                 totalQuantity: tripQty,
