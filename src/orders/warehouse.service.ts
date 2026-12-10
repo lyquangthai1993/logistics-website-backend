@@ -60,6 +60,14 @@ import { resolveOutboundTripDate } from './utils/outbound-trip-date';
 import { addTransitDays } from '../trips/utils/add-transit-days';
 import { getEffectiveReceivedAtViewerHub } from './utils/hub-receipt-state';
 
+export function availableTripReceiptQuantity(
+  allocatedQuantity: number | null | undefined,
+  receivedQuantity: number,
+): number | null {
+  if (allocatedQuantity == null || allocatedQuantity <= 0) return null;
+  return Math.max(0, allocatedQuantity - receivedQuantity);
+}
+
 export interface WarehouseOrdersResult {
   data: Array<
     OrderEntity & {
@@ -3252,33 +3260,8 @@ export class WarehouseService {
             rowTripCode =
               sharedTripCode || normalizeTripCode(found.currentTripCode);
 
-            const checkTripCode = rowTripCode || sharedTripCode;
-            if (checkTripCode) {
-              const txWhere: any = {
-                orderId: found.id,
-                tripCode: checkTripCode,
-                type: InventoryTransactionType.INBOUND,
-              };
-              if (hubId) {
-                txWhere.hubId = hubId;
-              }
-              let already = await txRepo.findOne({ where: txWhere });
-              if (!already && hubId) {
-                already = await txRepo.findOne({
-                  where: {
-                    orderId: found.id,
-                    tripCode: checkTripCode,
-                    type: InventoryTransactionType.INBOUND,
-                  },
-                });
-              }
-
-              if (already) {
-                throw new UnprocessableEntityException(
-                  `Phiếu nhập kho ${already.invoiceCode || ''} đã được ghi nhận và không thể sửa giao dịch lịch sử. Hãy lập phiếu điều chỉnh riêng nếu cần sửa số liệu.`,
-                );
-              }
-            }
+            // Existing receipts stay immutable. A partial trip receipt can
+            // append only the quantity that remains on this allocation.
 
             let inTransit: number | null = null;
             if (rowTripCode) {
@@ -3289,17 +3272,51 @@ export class WarehouseService {
               );
               if (t.loaded > 0) inTransit = t.inTransit;
             }
+            let remainingTripAllocation: number | null = null;
+            if (rowTripCode) {
+              const priorReceipts = await txRepo.find({
+                where: {
+                  orderId: found.id,
+                  tripCode: rowTripCode,
+                  type: InventoryTransactionType.INBOUND,
+                },
+              });
+              const tripAllocation = prevTripByOrderId.get(found.id)
+                ?.quantityAllocated;
+              if (tripAllocation != null && tripAllocation > 0) {
+                const receivedForTrip = priorReceipts.reduce(
+                  (sum, tx) => sum + Number(tx.quantity || 0),
+                  0,
+                );
+                remainingTripAllocation =
+                  availableTripReceiptQuantity(
+                    tripAllocation,
+                    receivedForTrip,
+                  ) ?? 0;
+                inTransit = remainingTripAllocation;
+              } else if (priorReceipts.length > 0) {
+                throw new UnprocessableEntityException(
+                  `Phiếu nhập kho ${priorReceipts[0].invoiceCode || ''} đã được ghi nhận.`,
+                );
+              }
+            }
             expectedQty =
               row.expectedQuantity !== undefined &&
               row.expectedQuantity !== null
                 ? Number(row.expectedQuantity)
-                : inTransit;
+                : (inTransit ?? remainingTripAllocation);
 
             const rawActual = row.actualQuantity ?? row.totalQuantity;
             actualQty =
               rawActual !== undefined && rawActual !== null && rawActual !== ''
                 ? Number(rawActual)
                 : (expectedQty ?? (Number(found.totalQuantity) || 1));
+
+            if (inTransit !== null && actualQty > inTransit) {
+              throw new UnprocessableEntityException(
+                `Đơn ${found.orderCode}: Số kiện nhập vượt quá ${inTransit} kiện còn trên chuyến.`,
+              );
+            }
 
             if (!Number.isFinite(actualQty) || actualQty <= 0) {
               throw new UnprocessableEntityException(
@@ -7191,7 +7208,7 @@ export class WarehouseService {
               ? Number(t.quantityAllocated)
               : Number(o.totalQuantity) || 0;
         const inTransitQuantity =
-          loaded > 0 ? Math.max(0, loaded - receivedAll) : 0;
+          availableTripReceiptQuantity(expectedQuantity, receivedAll) ?? 0;
 
         let pickupAddress = o.originHub || '';
         let deliveryAddress = '';
@@ -7339,6 +7356,13 @@ export class WarehouseService {
           receivedHere,
           receivedAll,
         });
+        if (
+          deliveryMode === 'DIRECT_CUSTOMER' &&
+          effectiveReceivedHere > 0 &&
+          inTransitQuantity > 0
+        ) {
+          isForCurrentHub = true;
+        }
         const allocatedQty =
           Number(t.quantityAllocated) > 0
             ? Number(t.quantityAllocated)
@@ -7367,6 +7391,7 @@ export class WarehouseService {
           expectedQuantity,
           inTransitQuantity,
           receivedQuantity: effectiveReceivedHere,
+          remainingToReceive: inTransitQuantity,
           isForCurrentHub,
           isReceivedHere: effectiveReceivedHere > 0,
           isContractLocked: !DRAFT_LIKE_STATUSES.includes(o.status),
