@@ -27,6 +27,9 @@ import { AdminReportsController } from './admin-reports.controller';
 import { AdminReportsService } from './admin-reports.service';
 import { ProvincesModule } from '../provinces/provinces.module';
 import { HubTransitRouteConfigEntity } from '../hub-transit-routes/infrastructure/persistence/relational/entities/hub-transit-route-config.entity';
+import { SuperAdminInterventionAuditEntity } from './infrastructure/persistence/relational/entities/super-admin-intervention-audit.entity';
+import { SuperAdminInterventionController } from './super-admin-intervention.controller';
+import { SuperAdminInterventionService } from './super-admin-intervention.service';
 
 @Module({
   imports: [
@@ -45,12 +48,13 @@ import { HubTransitRouteConfigEntity } from '../hub-transit-routes/infrastructur
       CronJobConfigEntity,
       CronJobExecutionLogEntity,
       WarehouseHubOrderSummaryEntity,
+      SuperAdminInterventionAuditEntity,
     ]),
     NotificationsModule,
     MailModule,
     ProvincesModule,
   ],
-  controllers: [OrdersController, WarehouseController, AdminReportsController],
+  controllers: [OrdersController, WarehouseController, AdminReportsController, SuperAdminInterventionController],
   providers: [
     OrdersService,
     OrderCodeService,
@@ -58,6 +62,7 @@ import { HubTransitRouteConfigEntity } from '../hub-transit-routes/infrastructur
     OperationalLedgerService,
     OrderActivityLogService,
     AdminReportsService,
+    SuperAdminInterventionService,
   ],
   exports: [
     OrdersService,
