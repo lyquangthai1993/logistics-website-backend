@@ -58,6 +58,7 @@ import { ProvinceReferenceService } from '../provinces/province-reference.servic
 import { formatInboundTripReceiveDate } from './utils/inbound-trip-date';
 import { resolveOutboundTripDate } from './utils/outbound-trip-date';
 import { addTransitDays } from '../trips/utils/add-transit-days';
+import { getEffectiveReceivedAtViewerHub } from './utils/hub-receipt-state';
 
 export interface WarehouseOrdersResult {
   data: Array<
@@ -7320,12 +7321,10 @@ export class WarehouseService {
         }
 
         const view = hubView.get(o.id);
-        const effectiveReceivedHere =
-          receivedHere > 0
-            ? receivedHere
-            : receivedAll > 0 && (t.type === 'INBOUND' || stops.length <= 1)
-              ? receivedAll
-              : 0;
+        const effectiveReceivedHere = getEffectiveReceivedAtViewerHub({
+          receivedHere,
+          receivedAll,
+        });
         const allocatedQty =
           Number(t.quantityAllocated) > 0
             ? Number(t.quantityAllocated)
