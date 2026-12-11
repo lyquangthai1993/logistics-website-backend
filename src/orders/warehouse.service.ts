@@ -105,6 +105,7 @@ export interface WarehouseOrdersResult {
 
 /** Status groups used by warehouse tabs & KPI cards (values of the hub-scoped status). */
 const WAITING_STATUSES = ['DRAFT', 'PENDING', 'PENDING_INBOUND', 'WAITING'];
+const DRAFT_STATUSES = DRAFT_LIKE_STATUSES;
 const STORED_STATUSES = ['INBOUND', 'STORED', 'LUU_KHO', 'IN_WAREHOUSE'];
 const DISPATCHED_STATUSES = [
   'COMPLETED_INBOUND',
@@ -114,6 +115,37 @@ const DISPATCHED_STATUSES = [
 ];
 
 const sqlList = (values: string[]) => values.map((v) => `'${v}'`).join(', ');
+
+// Storage days advance at Vietnam calendar-date boundaries, not after each full 24-hour period.
+const WAREHOUSE_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const warehouseCalendarDay = (value: Date | string): number | null => {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+
+  const parts = WAREHOUSE_DATE_FORMATTER.formatToParts(date);
+  const year = Number(parts.find((part) => part.type === 'year')?.value);
+  const month = Number(parts.find((part) => part.type === 'month')?.value);
+  const day = Number(parts.find((part) => part.type === 'day')?.value);
+  if (!year || !month || !day) return null;
+
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+};
+
+const warehouseCalendarDaysBetween = (
+  start: Date | string,
+  end: Date | string,
+): number => {
+  const startDay = warehouseCalendarDay(start);
+  const endDay = warehouseCalendarDay(end);
+  if (startDay === null || endDay === null) return 0;
+  return Math.max(0, endDay - startDay);
+};
 
 /** Inbound classification: inter-hub order or transfer transaction / transfer trip. */
 const TRANSFER_INBOUND_SQL = `(((order.originHubId IS NOT NULL AND order.destinationHubId IS NOT NULL AND order.originHubId != order.destinationHubId) OR (order.originHub IS NOT NULL AND order.destinationHub IS NOT NULL AND order.originHub != order.destinationHub)) OR EXISTS (SELECT 1 FROM order_inventory_transaction tx WHERE tx."orderId" = order.id AND tx."type" = 'TRANSFER' AND tx."deletedAt" IS NULL) OR EXISTS (SELECT 1 FROM trip t WHERE t."orderId" = order.id AND (t."type" = 'TRANSFER' OR t."notes" ILIKE '%LUÂN CHUYỂN%') AND t."deletedAt" IS NULL))`;
@@ -685,8 +717,10 @@ export class WarehouseService {
             );
           }
           break;
-        case 'WAITING':
         case 'DRAFT':
+          q.andWhere(`${statusExpr} IN (${sqlList(DRAFT_STATUSES)})`);
+          break;
+        case 'WAITING':
           q.andWhere(`${statusExpr} IN (${sqlList(WAITING_STATUSES)})`);
           break;
         case 'CUSTOMER':
@@ -805,7 +839,7 @@ export class WarehouseService {
     const storedCount = bucketCount(
       (hs, stock) => STORED_STATUSES.includes(hs) && stock > 0,
     );
-    const draftCount = bucketCount((hs) => WAITING_STATUSES.includes(hs));
+    const draftCount = bucketCount((hs) => DRAFT_STATUSES.includes(hs));
     const dispatchedCount = bucketCount(
       (hs) => DISPATCHED_STATUSES.includes(hs) || hs === 'COMPLETED_INBOUND',
     );
@@ -981,9 +1015,10 @@ export class WarehouseService {
           (a, b) =>
             new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
         );
+      // Storage aging starts at the first actual receipt timestamp at this Hub.
       const inboundDate =
         inboundTxs.length > 0
-          ? inboundTxs[inboundTxs.length - 1].createdAt
+          ? inboundTxs[0].createdAt
           : item.updatedAt || item.createdAt;
 
       let inboundTripCode: string | null = null;
@@ -1124,22 +1159,10 @@ export class WarehouseService {
         }
       }
 
-      const inboundTime = inboundDate
-        ? new Date(inboundDate).getTime()
-        : new Date(item.createdAt).getTime();
-      let storageDays = 0;
-      if (outboundDate) {
-        const outboundTime = new Date(outboundDate).getTime();
-        storageDays = Math.max(
-          0,
-          Math.floor((outboundTime - inboundTime) / (1000 * 60 * 60 * 24)),
-        );
-      } else {
-        storageDays = Math.max(
-          0,
-          Math.floor((Date.now() - inboundTime) / (1000 * 60 * 60 * 24)),
-        );
-      }
+      const storageDays = warehouseCalendarDaysBetween(
+        inboundDate || item.createdAt,
+        outboundDate || new Date(),
+      );
 
       const originalDestination =
         item.destinationHub ||
@@ -1521,10 +1544,11 @@ export class WarehouseService {
       WAITING_STATUSES.includes(hubStatus) ||
       (normalizedHubStock !== null && normalizedHubStock > 0);
 
+    // A grouped order code starts aging at the first inbound date across its rows.
     const validInboundDates = normalizedItems
       .map((it) => it.inboundDate)
       .filter(Boolean)
-      .sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+      .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
     const groupInboundDate =
       validInboundDates.length > 0
         ? validInboundDates[0]
@@ -1576,22 +1600,10 @@ export class WarehouseService {
           ?.outboundDriverName || null;
     }
 
-    const grpInboundTime = groupInboundDate
-      ? new Date(groupInboundDate).getTime()
-      : new Date(first.createdAt).getTime();
-    let groupStorageDays = 0;
-    if (groupOutboundDate) {
-      const grpOutboundTime = new Date(groupOutboundDate).getTime();
-      groupStorageDays = Math.max(
-        0,
-        Math.floor((grpOutboundTime - grpInboundTime) / (1000 * 60 * 60 * 24)),
-      );
-    } else {
-      groupStorageDays = Math.max(
-        0,
-        Math.floor((Date.now() - grpInboundTime) / (1000 * 60 * 60 * 24)),
-      );
-    }
+    const groupStorageDays = warehouseCalendarDaysBetween(
+      groupInboundDate || first.createdAt,
+      groupOutboundDate || new Date(),
+    );
 
     // Canonical Master Fields: Strictly use the FIRST entry's goodsDescription and destination
     const canonicalGoodsDescription =
