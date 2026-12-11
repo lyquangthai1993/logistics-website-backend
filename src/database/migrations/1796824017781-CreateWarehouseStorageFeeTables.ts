@@ -123,6 +123,34 @@ export class CreateWarehouseStorageFeeTables1796824017781 implements MigrationIn
       BEFORE UPDATE OR DELETE ON "order_inventory_transaction"
       FOR EACH ROW EXECUTE FUNCTION prevent_storage_fee_opening_ledger_mutation()
     `);
+
+    // New orders with an originating Hub serialize with the activation lock.
+    // Activation uses READ COMMITTED so its balance/watermark queries see orders
+    // whose creation completed while activation was waiting for this Hub row.
+    await queryRunner.query(`
+      CREATE OR REPLACE FUNCTION serialize_order_creation_with_storage_fee_activation()
+      RETURNS trigger AS $$
+      DECLARE locked_hub_id integer;
+      BEGIN
+        FOR locked_hub_id IN
+          SELECT DISTINCT candidate_hub_id
+            FROM unnest(ARRAY[NEW."originHubId", NEW."currentHubId"]) AS hubs(candidate_hub_id)
+           WHERE candidate_hub_id IS NOT NULL
+           ORDER BY candidate_hub_id
+        LOOP
+          PERFORM h."id" FROM "hub" h
+           WHERE h."id" = locked_hub_id
+           FOR UPDATE;
+        END LOOP;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await queryRunner.query(`
+      CREATE TRIGGER "TRG_storage_fee_order_creation_hub_lock"
+      BEFORE INSERT ON "order"
+      FOR EACH ROW EXECUTE FUNCTION serialize_order_creation_with_storage_fee_activation()
+    `);
   }
 
   public down(queryRunner: QueryRunner): Promise<void> {

@@ -207,45 +207,42 @@ export class WarehouseStorageFeesService {
     const actor = await this.assertSuperAdmin(user);
     await this.assertHubExists(hubId);
     const activationDate = businessDate();
-    const result = await this.dataSource.transaction(
-      'REPEATABLE READ',
-      async (manager) => {
-        await manager.query(
-          'SELECT "id" FROM "hub" WHERE "id" = $1 FOR UPDATE',
-          [hubId],
+    const result = await this.dataSource.transaction(async (manager) => {
+      await manager.query('SELECT "id" FROM "hub" WHERE "id" = $1 FOR UPDATE', [
+        hubId,
+      ]);
+      const prior = await manager.query(
+        'SELECT "id" FROM "warehouse_storage_fee_activation" WHERE "hubId" = $1',
+        [hubId],
+      );
+      if (prior.length) {
+        throw new ConflictException(
+          'Theo dõi phí lưu kho của Hub này đã được bật.',
         );
-        const prior = await manager.query(
-          'SELECT "id" FROM "warehouse_storage_fee_activation" WHERE "hubId" = $1',
-          [hubId],
-        );
-        if (prior.length) {
-          throw new ConflictException(
-            'Theo dõi phí lưu kho của Hub này đã được bật.',
-          );
-        }
-        const activeConfig = await manager.query(
-          `SELECT "id" FROM "warehouse_storage_fee_config_version"
+      }
+      const activeConfig = await manager.query(
+        `SELECT "id" FROM "warehouse_storage_fee_config_version"
          WHERE "hubId" = $1 AND "effectiveFrom" <= $2::date
          ORDER BY "effectiveFrom" DESC, "id" DESC LIMIT 1`,
-          [hubId, activationDate],
+        [hubId, activationDate],
+      );
+      if (!activeConfig.length) {
+        throw new BadRequestException(
+          'Hub chưa có đơn giá hiệu lực cho ngày bật.',
         );
-        if (!activeConfig.length) {
-          throw new BadRequestException(
-            'Hub chưa có đơn giá hiệu lực cho ngày bật.',
-          );
-        }
+      }
 
-        // Inventory confirmation paths lock order rows before changing the ledger.
-        // Locking the same rows gives activation a consistent, auditable opening balance.
-        await manager.query(
-          `SELECT "id" FROM "order" WHERE "deletedAt" IS NULL ORDER BY "id" FOR UPDATE`,
-        );
-        const watermarkRows = await manager.query(
-          `SELECT COALESCE(MAX("id"), 0)::int AS "watermark" FROM "order_inventory_transaction"`,
-        );
-        const transactionWatermark = Number(watermarkRows[0]?.watermark ?? 0);
-        const balances = await manager.query(
-          `SELECT tx."orderId", o."orderCode", o."goodsDescription",
+      // Inventory confirmation paths lock order rows before changing the ledger.
+      // Locking the same rows gives activation a consistent, auditable opening balance.
+      await manager.query(
+        `SELECT "id" FROM "order" WHERE "deletedAt" IS NULL ORDER BY "id" FOR UPDATE`,
+      );
+      const watermarkRows = await manager.query(
+        `SELECT COALESCE(MAX("id"), 0)::int AS "watermark" FROM "order_inventory_transaction"`,
+      );
+      const transactionWatermark = Number(watermarkRows[0]?.watermark ?? 0);
+      const balances = await manager.query(
+        `SELECT tx."orderId", o."orderCode", o."goodsDescription",
                 SUM(CASE WHEN tx."type" IN ('INBOUND', 'ADJUSTMENT') THEN tx."quantity"
                          WHEN tx."type" IN ('OUTBOUND', 'TRANSFER') THEN -tx."quantity"
                          ELSE 0 END)::bigint::text AS "stockQuantity",
@@ -263,98 +260,97 @@ export class WarehouseStorageFeesService {
              OR SUM(CASE WHEN tx."type" IN ('INBOUND', 'ADJUSTMENT') THEN tx."weight"::numeric
                          WHEN tx."type" IN ('OUTBOUND', 'TRANSFER') THEN -(tx."weight"::numeric)
                          ELSE 0::numeric END) <> 0`,
-          [hubId],
-        );
-        const openingLots: Array<{
-          orderId: number;
-          quantity: string;
-          weightKg: string;
-        }> = [];
-        for (const row of balances) {
-          const quantity = BigInt(row.stockQuantity);
-          const weightKg = String(row.stockWeightKg);
-          const weight = Number(weightKg);
-          if (row.orderDeleted) {
-            throw new BadRequestException(
-              `Đơn ${row.orderCode} đã xóa mềm nhưng vẫn còn giao dịch tồn tại Hub; cần đối soát trước khi bật phí.`,
-            );
-          }
-          if (quantity < 0n || !Number.isFinite(weight) || weight < 0) {
-            throw new BadRequestException(
-              `Đơn ${row.orderCode} có tồn kho âm hoặc khối lượng không hợp lệ; không thể chốt tồn mở đầu.`,
-            );
-          }
-          if (weight > 0) {
-            openingLots.push({
-              orderId: Number(row.orderId),
-              quantity: quantity.toString(),
-              weightKg,
-            });
-          } else if (quantity > 0n) {
-            throw new BadRequestException(
-              `Đơn ${row.orderCode} còn ${quantity} kiện nhưng thiếu khối lượng; không thể bật phí.`,
-            );
-          }
+        [hubId],
+      );
+      const openingLots: Array<{
+        orderId: number;
+        quantity: string;
+        weightKg: string;
+      }> = [];
+      for (const row of balances) {
+        const quantity = BigInt(row.stockQuantity);
+        const weightKg = String(row.stockWeightKg);
+        const weight = Number(weightKg);
+        if (row.orderDeleted) {
+          throw new BadRequestException(
+            `Đơn ${row.orderCode} đã xóa mềm nhưng vẫn còn giao dịch tồn tại Hub; cần đối soát trước khi bật phí.`,
+          );
         }
+        if (quantity < 0n || !Number.isFinite(weight) || weight < 0) {
+          throw new BadRequestException(
+            `Đơn ${row.orderCode} có tồn kho âm hoặc khối lượng không hợp lệ; không thể chốt tồn mở đầu.`,
+          );
+        }
+        if (weight > 0) {
+          openingLots.push({
+            orderId: Number(row.orderId),
+            quantity: quantity.toString(),
+            weightKg,
+          });
+        } else if (quantity > 0n) {
+          throw new BadRequestException(
+            `Đơn ${row.orderCode} còn ${quantity} kiện nhưng thiếu khối lượng; không thể bật phí.`,
+          );
+        }
+      }
 
-        const openingQuantity = openingLots.reduce(
-          (sum, lot) => sum + BigInt(lot.quantity),
-          0n,
-        );
-        const openingWeightScaled = openingLots.reduce(
-          (sum, lot) => sum + storageFeeDecimal.parseWeight(lot.weightKg),
-          0n,
-        );
-        const openingWeightKg =
-          storageFeeDecimal.formatWeight(openingWeightScaled);
-        const inserted = await manager.query(
-          `INSERT INTO "warehouse_storage_fee_activation"
+      const openingQuantity = openingLots.reduce(
+        (sum, lot) => sum + BigInt(lot.quantity),
+        0n,
+      );
+      const openingWeightScaled = openingLots.reduce(
+        (sum, lot) => sum + storageFeeDecimal.parseWeight(lot.weightKg),
+        0n,
+      );
+      const openingWeightKg =
+        storageFeeDecimal.formatWeight(openingWeightScaled);
+      const inserted = await manager.query(
+        `INSERT INTO "warehouse_storage_fee_activation"
            ("hubId", "activationDate", "transactionWatermark", "openingOrderCount", "openingQuantity", "openingWeightKg", "activatedByUserId")
          VALUES ($1, $2::date, $3, $4, $5::bigint, $6::numeric, $7)
          RETURNING "id", "activatedAt"`,
-          [
-            hubId,
-            activationDate,
-            transactionWatermark,
-            openingLots.length,
-            openingQuantity.toString(),
-            openingWeightKg,
-            actor.id,
-          ],
-        );
-        const activationId = Number(inserted[0].id);
-        for (let offset = 0; offset < openingLots.length; offset += 500) {
-          const batch = openingLots.slice(offset, offset + 500);
-          const parameters: unknown[] = [];
-          const values = batch.map((lot) => {
-            const start = parameters.length;
-            parameters.push(
-              activationId,
-              hubId,
-              lot.orderId,
-              lot.quantity,
-              lot.weightKg,
-            );
-            return `($${start + 1}, $${start + 2}, $${start + 3}, $${start + 4}::bigint, $${start + 5}::numeric)`;
-          });
-          await manager.query(
-            `INSERT INTO "warehouse_storage_fee_opening_lot"
-             ("activationId", "hubId", "orderId", "openingQuantity", "openingWeightKg")
-           VALUES ${values.join(', ')}`,
-            parameters,
-          );
-        }
-        return {
-          id: activationId,
+        [
+          hubId,
           activationDate,
           transactionWatermark,
-          openingOrderCount: openingLots.length,
-          openingQuantity: openingQuantity.toString(),
+          openingLots.length,
+          openingQuantity.toString(),
           openingWeightKg,
-          activatedAt: inserted[0].activatedAt,
-        };
-      },
-    );
+          actor.id,
+        ],
+      );
+      const activationId = Number(inserted[0].id);
+      for (let offset = 0; offset < openingLots.length; offset += 500) {
+        const batch = openingLots.slice(offset, offset + 500);
+        const parameters: unknown[] = [];
+        const values = batch.map((lot) => {
+          const start = parameters.length;
+          parameters.push(
+            activationId,
+            hubId,
+            lot.orderId,
+            lot.quantity,
+            lot.weightKg,
+          );
+          return `($${start + 1}, $${start + 2}, $${start + 3}, $${start + 4}::bigint, $${start + 5}::numeric)`;
+        });
+        await manager.query(
+          `INSERT INTO "warehouse_storage_fee_opening_lot"
+             ("activationId", "hubId", "orderId", "openingQuantity", "openingWeightKg")
+           VALUES ${values.join(', ')}`,
+          parameters,
+        );
+      }
+      return {
+        id: activationId,
+        activationDate,
+        transactionWatermark,
+        openingOrderCount: openingLots.length,
+        openingQuantity: openingQuantity.toString(),
+        openingWeightKg,
+        activatedAt: inserted[0].activatedAt,
+      };
+    });
     return result;
   }
 
