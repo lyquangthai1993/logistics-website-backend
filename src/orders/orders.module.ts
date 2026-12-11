@@ -35,6 +35,8 @@ import { WarehouseStorageFeeActivationEntity } from './infrastructure/persistenc
 import { WarehouseStorageFeeOpeningLotEntity } from './infrastructure/persistence/relational/entities/warehouse-storage-fee-opening-lot.entity';
 import { WarehouseStorageFeesController } from './warehouse-storage-fees/warehouse-storage-fees.controller';
 import { WarehouseStorageFeesService } from './warehouse-storage-fees/warehouse-storage-fees.service';
+import { StorageFeeRollupService } from './warehouse-storage-fees/storage-fee-rollup.service';
+import { StorageFeeRollupScheduler } from './warehouse-storage-fees/storage-fee-rollup.scheduler';
 
 @Module({
   imports: [
@@ -78,6 +80,8 @@ import { WarehouseStorageFeesService } from './warehouse-storage-fees/warehouse-
     AdminReportsService,
     SuperAdminInterventionService,
     WarehouseStorageFeesService,
+    StorageFeeRollupService,
+    StorageFeeRollupScheduler,
   ],
   exports: [
     OrdersService,

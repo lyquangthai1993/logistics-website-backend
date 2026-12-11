@@ -84,6 +84,8 @@ export type StorageFeeCalculation = {
   dailyCharges: StorageFeeDailyCharge[];
   outboundAllocations: StorageFeeOutboundAllocation[];
   warnings: Array<{ orderId: number; orderCode: string; message: string }>;
+  /** Remaining FIFO lots, suitable as openings for the next processing day. */
+  nextOpenings: StorageFeeOpeningLotInput[];
 };
 
 const WEIGHT_SCALE = 1_000_000_000_000n;
@@ -164,18 +166,26 @@ type WorkingLot = StorageFeeOpeningLotInput & {
  */
 export function calculateWarehouseStorageFees(input: {
   activationDate: string;
+  /** First day to process when openings represent a previously closed day. */
+  processingStartDate?: string;
+  /** Preserve reconciliation failures from the preceding checkpoint. */
+  priorWarnings?: StorageFeeCalculation['warnings'];
   fromDate: string;
   toDate: string;
   openings: StorageFeeOpeningLotInput[];
   events: StorageFeeEventInput[];
   configs: StorageFeeConfigInput[];
 }): StorageFeeCalculation {
+  const processingStartDate = input.processingStartDate ?? input.activationDate;
+  if (processingStartDate < input.activationDate) {
+    throw new Error('Processing start cannot precede activation');
+  }
   const configs = [...input.configs].sort((a, b) =>
     a.effectiveFrom.localeCompare(b.effectiveFrom),
   );
   const configByDay = new Map<string, StorageFeeConfigInput>();
   let activeConfig: StorageFeeConfigInput | undefined;
-  for (const date of dateRange(input.activationDate, input.toDate)) {
+  for (const date of dateRange(processingStartDate, input.toDate)) {
     while (configs.length > 0 && configs[0].effectiveFrom <= date) {
       activeConfig = configs.shift();
     }
@@ -189,7 +199,10 @@ export function calculateWarehouseStorageFees(input: {
   const rows: StorageFeeLotResult[] = [];
   const dailyCharges: StorageFeeDailyCharge[] = [];
   const outboundAllocations: StorageFeeOutboundAllocation[] = [];
-  const warnings: StorageFeeCalculation['warnings'] = [];
+  const warnings: StorageFeeCalculation['warnings'] = [
+    ...(input.priorWarnings ?? []),
+  ];
+  const nextOpenings: StorageFeeOpeningLotInput[] = [];
 
   for (const orderCode of orderCodes) {
     const openingRows = input.openings.filter(
@@ -199,7 +212,7 @@ export function calculateWarehouseStorageFees(input: {
       .filter(
         (event) =>
           event.orderCode.trim() === orderCode &&
-          event.eventDate >= input.activationDate &&
+          event.eventDate >= processingStartDate &&
           event.eventDate <= input.toDate,
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
@@ -210,7 +223,10 @@ export function calculateWarehouseStorageFees(input: {
     // same identity as the moved ledger transactions.
     const orderId = orderEvents[0]?.orderId ?? identity.orderId;
 
-    let invalidMessage: string | null = null;
+    let invalidMessage: string | null =
+      input.priorWarnings?.find(
+        (warning) => warning.orderCode.trim() === orderCode,
+      )?.message ?? null;
     const workingLots: WorkingLot[] = [];
     const addLot = (lot: StorageFeeOpeningLotInput) => {
       const weight = parseFixed(lot.weightKg, WEIGHT_SCALE);
@@ -315,7 +331,7 @@ export function calculateWarehouseStorageFees(input: {
       }
     };
 
-    const allDays = dateRange(input.activationDate, input.toDate);
+    const allDays = dateRange(processingStartDate, input.toDate);
     for (const date of allDays) {
       const events = byDate.get(date) ?? [];
       const chargedKeys = new Set<string>();
@@ -374,12 +390,31 @@ export function calculateWarehouseStorageFees(input: {
       chargePresentLots(date, chargedKeys);
     }
 
+    for (const lot of workingLots) {
+      if (lot.remainingScaled > 0n) {
+        nextOpenings.push({
+          id: lot.id,
+          orderId,
+          orderCode: lot.orderCode,
+          goodsDescription: lot.goodsDescription,
+          quantity: lot.quantity,
+          weightKg: formatFixed(lot.remainingScaled, WEIGHT_SCALE),
+          receivedDate: lot.receivedDate,
+          receivedAt: lot.receivedAt,
+          invoiceCode: lot.invoiceCode,
+          isOpening: lot.isOpening,
+        });
+      }
+    }
     const selectedLots = workingLots.filter(
       (lot) =>
         lot.selectedStoredDays > 0 ||
         (lot.remainingScaled > 0n && lot.receivedDate <= input.toDate),
     );
-    if (invalidMessage) {
+    if (
+      invalidMessage &&
+      !warnings.some((warning) => warning.orderCode.trim() === orderCode)
+    ) {
       warnings.push({
         orderId,
         orderCode: identity.orderCode,
@@ -419,18 +454,23 @@ export function calculateWarehouseStorageFees(input: {
     }
   }
 
-  const invalidOrderIds = new Set(warnings.map((warning) => warning.orderId));
+  const invalidOrderCodes = new Set(
+    warnings.map((warning) => warning.orderCode.trim()),
+  );
   return {
     rows,
     dailyCharges: dailyCharges.filter(
-      (row) => !invalidOrderIds.has(row.orderId),
+      (row) => !invalidOrderCodes.has(row.orderCode.trim()),
     ),
     outboundAllocations,
     warnings,
+    nextOpenings,
   };
 }
 
 export const storageFeeDecimal = {
   formatWeight: (value: bigint) => formatFixed(value, WEIGHT_SCALE),
   parseWeight: (value: string) => parseFixed(value, WEIGHT_SCALE),
+  parseMoney: (value: string) => parseFixed(value, MONEY_SCALE),
+  roundMoney: (value: bigint) => roundHalfUpVnd(value),
 };
