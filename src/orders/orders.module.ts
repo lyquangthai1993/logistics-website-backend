@@ -30,6 +30,11 @@ import { HubTransitRouteConfigEntity } from '../hub-transit-routes/infrastructur
 import { SuperAdminInterventionAuditEntity } from './infrastructure/persistence/relational/entities/super-admin-intervention-audit.entity';
 import { SuperAdminInterventionController } from './super-admin-intervention.controller';
 import { SuperAdminInterventionService } from './super-admin-intervention.service';
+import { WarehouseStorageFeeConfigEntity } from './infrastructure/persistence/relational/entities/warehouse-storage-fee-config.entity';
+import { WarehouseStorageFeeActivationEntity } from './infrastructure/persistence/relational/entities/warehouse-storage-fee-activation.entity';
+import { WarehouseStorageFeeOpeningLotEntity } from './infrastructure/persistence/relational/entities/warehouse-storage-fee-opening-lot.entity';
+import { WarehouseStorageFeesController } from './warehouse-storage-fees/warehouse-storage-fees.controller';
+import { WarehouseStorageFeesService } from './warehouse-storage-fees/warehouse-storage-fees.service';
 
 @Module({
   imports: [
@@ -49,12 +54,21 @@ import { SuperAdminInterventionService } from './super-admin-intervention.servic
       CronJobExecutionLogEntity,
       WarehouseHubOrderSummaryEntity,
       SuperAdminInterventionAuditEntity,
+      WarehouseStorageFeeConfigEntity,
+      WarehouseStorageFeeActivationEntity,
+      WarehouseStorageFeeOpeningLotEntity,
     ]),
     NotificationsModule,
     MailModule,
     ProvincesModule,
   ],
-  controllers: [OrdersController, WarehouseController, AdminReportsController, SuperAdminInterventionController],
+  controllers: [
+    OrdersController,
+    WarehouseController,
+    AdminReportsController,
+    SuperAdminInterventionController,
+    WarehouseStorageFeesController,
+  ],
   providers: [
     OrdersService,
     OrderCodeService,
@@ -63,6 +77,7 @@ import { SuperAdminInterventionService } from './super-admin-intervention.servic
     OrderActivityLogService,
     AdminReportsService,
     SuperAdminInterventionService,
+    WarehouseStorageFeesService,
   ],
   exports: [
     OrdersService,
