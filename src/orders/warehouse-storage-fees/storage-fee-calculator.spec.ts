@@ -247,4 +247,40 @@ describe('calculateWarehouseStorageFees', () => {
     expect(result.dailyCharges).toHaveLength(0);
     expect(result.warnings[0].message).toContain('vượt tồn');
   });
+
+  it('should keep opening lots from sibling orders linked after ledger consolidation', () => {
+    const result = calculate({
+      fromDate: '2026-01-08',
+      toDate: '2026-01-08',
+      openings: [
+        opening('1000'),
+        { ...opening('1000'), id: 'opening-sibling', orderId: 2 },
+      ],
+      events: [event(1, 'OUTBOUND', '2026-01-08', '2000', { orderId: 1 })],
+    });
+
+    expect(result.warnings).toEqual([]);
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows.map((row) => row.exportedWeightKg)).toEqual([
+      '1000',
+      '1000',
+    ]);
+    expect(result.rows.map((row) => row.remainingWeightKg)).toEqual(['0', '0']);
+  });
+
+  it('should ignore quantity-only adjustments for weight-based storage fees', () => {
+    const result = calculate({
+      fromDate: '2026-01-08',
+      toDate: '2026-01-08',
+      openings: [opening('1000')],
+      events: [event(1, 'ADJUSTMENT', '2026-01-08', '0', { quantity: '2' })],
+    });
+
+    expect(result.warnings).toEqual([]);
+    expect(result.rows[0]).toMatchObject({
+      feeVnd: 7000,
+      remainingWeightKg: '1000',
+      qualityStatus: 'OK',
+    });
+  });
 });

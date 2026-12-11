@@ -182,27 +182,33 @@ export function calculateWarehouseStorageFees(input: {
     if (activeConfig) configByDay.set(date, activeConfig);
   }
 
-  const orderIds = new Set<number>([
-    ...input.openings.map((lot) => lot.orderId),
-    ...input.events.map((event) => event.orderId),
+  const orderCodes = new Set([
+    ...input.openings.map((lot) => lot.orderCode.trim()),
+    ...input.events.map((event) => event.orderCode.trim()),
   ]);
   const rows: StorageFeeLotResult[] = [];
   const dailyCharges: StorageFeeDailyCharge[] = [];
   const outboundAllocations: StorageFeeOutboundAllocation[] = [];
   const warnings: StorageFeeCalculation['warnings'] = [];
 
-  for (const orderId of orderIds) {
-    const openingRows = input.openings.filter((lot) => lot.orderId === orderId);
+  for (const orderCode of orderCodes) {
+    const openingRows = input.openings.filter(
+      (lot) => lot.orderCode.trim() === orderCode,
+    );
     const orderEvents = input.events
       .filter(
         (event) =>
-          event.orderId === orderId &&
+          event.orderCode.trim() === orderCode &&
           event.eventDate >= input.activationDate &&
           event.eventDate <= input.toDate,
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
     const identity = openingRows[0] ?? orderEvents[0];
     if (!identity) continue;
+    // Sibling orders with the same business code are consolidated onto one
+    // canonical order after activation. Their opening lots must follow the
+    // same identity as the moved ledger transactions.
+    const orderId = orderEvents[0]?.orderId ?? identity.orderId;
 
     let invalidMessage: string | null = null;
     const workingLots: WorkingLot[] = [];
@@ -341,6 +347,11 @@ export function calculateWarehouseStorageFees(input: {
             invoiceCode: event.invoiceCode,
             isOpening: false,
           });
+          continue;
+        }
+        if (event.type === 'ADJUSTMENT' && weightScaled === 0n) {
+          // Quantity-only administrative corrections do not change the
+          // weight-based storage balance and must not invalidate its fees.
           continue;
         }
         if (
