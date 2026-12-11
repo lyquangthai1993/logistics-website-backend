@@ -208,9 +208,13 @@ export class WarehouseStorageFeesService {
     await this.assertHubExists(hubId);
     const activationDate = businessDate();
     const result = await this.dataSource.transaction(async (manager) => {
-      await manager.query('SELECT "id" FROM "hub" WHERE "id" = $1 FOR UPDATE', [
-        hubId,
-      ]);
+      // Keep activation serialized with new-order inserts while allowing normal
+      // inventory writers' FK KEY SHARE locks on the Hub row. A stronger
+      // FOR UPDATE here can deadlock with writers that lock orders first.
+      await manager.query(
+        'SELECT "id" FROM "hub" WHERE "id" = $1 FOR NO KEY UPDATE',
+        [hubId],
+      );
       const prior = await manager.query(
         'SELECT "id" FROM "warehouse_storage_fee_activation" WHERE "hubId" = $1',
         [hubId],
