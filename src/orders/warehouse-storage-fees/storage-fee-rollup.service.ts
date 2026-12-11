@@ -148,6 +148,11 @@ export class StorageFeeRollupService {
       if (latest) {
         checkpoint = latest.checkpoint as Checkpoint;
       } else {
+        const exceptions = await manager.query(
+          `SELECT MIN("orderId")::int AS "orderId", "orderCode", MIN("message") AS "message"
+           FROM "warehouse_storage_fee_opening_exception" WHERE "activationId"=$1 GROUP BY "orderCode" ORDER BY "orderCode"`,
+          [activation.id],
+        );
         const lots = await manager.query(
           `SELECT l."id", l."orderId", o."orderCode", o."goodsDescription", l."openingQuantity"::text AS "quantity",
                   l."openingWeightKg"::numeric(30,12)::text AS "weightKg", a."activationDate"::text AS "receivedDate",
@@ -164,7 +169,7 @@ export class StorageFeeRollupService {
             invoiceCode: null,
             isOpening: true,
           })),
-          warnings: [],
+          warnings: exceptions,
           lots: {},
         };
       }
@@ -177,7 +182,9 @@ export class StorageFeeRollupService {
       while (day <= throughDate) {
         const events = await manager.query(
           `SELECT tx.id, tx."orderId", o."orderCode", o."goodsDescription", tx.type,
-                  tx.quantity::text AS quantity, tx.weight::numeric(30,12)::text AS "weightKg",
+                  tx.quantity::text AS quantity,
+                  CASE WHEN tx.weight::text IN ('NaN','Infinity','-Infinity') OR ABS(tx.weight) >= 1e18
+                       THEN 'NaN' ELSE tx.weight::numeric(30,12)::text END AS "weightKg",
                   to_char(((tx."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh'),'YYYY-MM-DD') AS "eventDate",
                   to_char(tx."createdAt",'YYYY-MM-DD"T"HH24:MI:SS.US') AS "createdAt", tx."invoiceCode", tx."tripCode"
            FROM "order_inventory_transaction" tx JOIN "order" o ON o.id=tx."orderId"
