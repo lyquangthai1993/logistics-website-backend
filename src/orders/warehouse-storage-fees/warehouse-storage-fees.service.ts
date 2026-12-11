@@ -14,12 +14,8 @@ import { CreateWarehouseStorageFeeConfigDto } from '../dto/create-warehouse-stor
 import { WarehouseStorageFeeReportQueryDto } from '../dto/warehouse-storage-fee-report-query.dto';
 import { WarehouseStorageFeeActivationEntity } from '../infrastructure/persistence/relational/entities/warehouse-storage-fee-activation.entity';
 import { WarehouseStorageFeeConfigEntity } from '../infrastructure/persistence/relational/entities/warehouse-storage-fee-config.entity';
-import {
-  calculateWarehouseStorageFees,
-  storageFeeDecimal,
-  type StorageFeeEventInput,
-  type StorageFeeOpeningLotInput,
-} from './storage-fee-calculator';
+import { storageFeeDecimal } from './storage-fee-calculator';
+import { StorageFeeRollupService } from './storage-fee-rollup.service';
 
 const BUSINESS_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
@@ -54,6 +50,7 @@ function isValidCalendarDate(value: string): boolean {
 export class WarehouseStorageFeesService {
   constructor(
     private readonly dataSource: DataSource,
+    private readonly rollup: StorageFeeRollupService,
     @InjectRepository(HubEntity)
     private readonly hubRepository: Repository<HubEntity>,
     @InjectRepository(UserEntity)
@@ -393,92 +390,29 @@ export class WarehouseStorageFeesService {
       throw new BadRequestException('Ngày kết thúc không được ở tương lai.');
     }
 
-    const search = query.search?.trim();
-    const [openingRows, eventRows, configRows] = await Promise.all([
-      this.dataSource.query(
-        `SELECT l."id", l."orderId", o."orderCode", o."goodsDescription",
-                l."openingQuantity"::text AS "quantity",
-                l."openingWeightKg"::numeric(30,12)::text AS "weightKg",
-                a."activationDate"::text AS "receivedDate",
-                to_char(a."activatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.US') AS "receivedAt"
-         FROM "warehouse_storage_fee_opening_lot" l
-         JOIN "warehouse_storage_fee_activation" a ON a."id" = l."activationId"
-         JOIN "order" o ON o."id" = l."orderId"
-         WHERE l."activationId" = $1
-           AND ($2::text IS NULL OR o."orderCode" ILIKE '%' || $2 || '%')
-         ORDER BY l."orderId", l."id"`,
-        [activation.id, search ?? null],
-      ),
-      this.dataSource.query(
-        `SELECT tx."id", tx."orderId", o."orderCode", o."goodsDescription",
-                tx."type", tx."quantity"::text AS "quantity",
-                tx."weight"::numeric(30,12)::text AS "weightKg",
-                to_char(((tx."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh'), 'YYYY-MM-DD') AS "eventDate",
-                to_char(tx."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.US') AS "createdAt",
-                tx."invoiceCode", tx."tripCode"
-         FROM "order_inventory_transaction" tx
-         JOIN "order" o ON o."id" = tx."orderId"
-         WHERE tx."hubId" = $1
-           AND tx."id" > $2
-           AND tx."deletedAt" IS NULL
-           AND tx."type" IN ('INBOUND', 'OUTBOUND', 'TRANSFER', 'ADJUSTMENT')
-           AND ((tx."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $3::date
-           AND ((tx."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $4::date
-           AND ($5::text IS NULL OR o."orderCode" ILIKE '%' || $5 || '%')
-         ORDER BY tx."orderId", tx."createdAt" ASC, tx."id" ASC`,
-        [
-          scope.hubId,
-          activation.transactionWatermark,
-          activation.activationDate,
-          toDate,
-          search ?? null,
-        ],
-      ),
-      this.configRepository.find({
-        where: { hubId: scope.hubId },
-        order: { effectiveFrom: 'ASC', id: 'ASC' },
-      }),
-    ]);
-
-    const openings: StorageFeeOpeningLotInput[] = openingRows.map(
-      (row: any) => ({
-        id: `opening-${row.id}`,
-        orderId: Number(row.orderId),
-        orderCode: String(row.orderCode),
-        goodsDescription: row.goodsDescription ?? null,
-        quantity: String(row.quantity),
-        weightKg: String(row.weightKg),
-        receivedDate: String(row.receivedDate),
-        receivedAt: String(row.receivedAt),
-        invoiceCode: null,
-        isOpening: true,
-      }),
-    );
-    const events: StorageFeeEventInput[] = eventRows.map((row: any) => ({
-      id: Number(row.id),
-      orderId: Number(row.orderId),
-      orderCode: String(row.orderCode),
-      goodsDescription: row.goodsDescription ?? null,
-      type: row.type,
-      quantity: String(row.quantity),
-      weightKg: String(row.weightKg),
-      eventDate: String(row.eventDate),
-      createdAt: String(row.createdAt),
-      invoiceCode: row.invoiceCode ?? null,
-      tripCode: row.tripCode ?? null,
-    }));
-    const calculation = calculateWarehouseStorageFees({
-      activationDate: activation.activationDate,
+    const calculation = await this.rollup.calculateReport(
+      scope.hubId,
       fromDate,
       toDate,
-      openings,
-      events,
-      configs: configRows.map((config) => ({
-        effectiveFrom: config.effectiveFrom,
-        feePerTonDay: config.feePerTonDay,
-        freeDays: config.freeDays,
-      })),
-    });
+      today,
+    );
+    const search = query.search?.trim().toLocaleLowerCase();
+    if (search) {
+      const matches = (code: string) =>
+        code.toLocaleLowerCase().includes(search);
+      calculation.rows = calculation.rows.filter((row) =>
+        matches(row.orderCode),
+      );
+      calculation.dailyCharges = calculation.dailyCharges.filter((row) =>
+        matches(row.orderCode),
+      );
+      calculation.outboundAllocations = calculation.outboundAllocations.filter(
+        (row) => matches(row.orderCode),
+      );
+      calculation.warnings = calculation.warnings.filter((row) =>
+        matches(row.orderCode),
+      );
+    }
 
     const totalFeeVnd = calculation.rows.reduce(
       (sum, row) => sum + row.feeVnd,
@@ -519,7 +453,7 @@ export class WarehouseStorageFeesService {
             pageCount: Math.ceil(calculation.rows.length / limit),
           },
       calculatedAt: new Date().toISOString(),
-      dataMode: 'LIVE_LEDGER_WITH_ACTIVATION_OPENING',
+      dataMode: 'DAILY_ROLLUP_WITH_LIVE_TODAY',
     };
   }
 }

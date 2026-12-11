@@ -70,6 +70,72 @@ function calculate(args: {
 }
 
 describe('calculateWarehouseStorageFees', () => {
+  it('retains reconciliation warnings across days without activity', () => {
+    const warning = {
+      orderId: 1,
+      orderCode: 'TEST-1',
+      message: 'Cần đối soát',
+    };
+    const result = calculateWarehouseStorageFees({
+      activationDate,
+      processingStartDate: '2026-01-09',
+      fromDate: '2026-01-09',
+      toDate: '2026-01-09',
+      openings: [],
+      events: [],
+      configs: [defaultConfig],
+      priorWarnings: [warning],
+    });
+    expect(result.warnings).toEqual([warning]);
+  });
+
+  it('continues FIFO from the previous day with original lot identity', () => {
+    const events = [
+      event(1, 'INBOUND', '2026-01-08', '500'),
+      event(2, 'OUTBOUND', '2026-01-09', '1200'),
+    ];
+    const full = calculate({
+      fromDate: '2026-01-09',
+      toDate: '2026-01-09',
+      openings: [opening('1000')],
+      events,
+    });
+    const first = calculate({
+      fromDate: '2026-01-08',
+      toDate: '2026-01-08',
+      openings: [opening('1000')],
+      events,
+    });
+    const second = calculateWarehouseStorageFees({
+      activationDate,
+      processingStartDate: '2026-01-09',
+      fromDate: '2026-01-09',
+      toDate: '2026-01-09',
+      openings: first.nextOpenings,
+      events,
+      configs: [defaultConfig],
+      priorWarnings: first.warnings,
+    });
+    expect(second.dailyCharges).toEqual(full.dailyCharges);
+    expect(second.outboundAllocations).toEqual(full.outboundAllocations);
+    expect(second.nextOpenings).toEqual(full.nextOpenings);
+  });
+
+  it('processes a checkpoint from its next day while preserving lot age', () => {
+    const result = calculateWarehouseStorageFees({
+      activationDate,
+      processingStartDate: '2026-01-08',
+      fromDate: '2026-01-08',
+      toDate: '2026-01-08',
+      openings: [opening('1000')],
+      events: [],
+      configs: [defaultConfig],
+    });
+    expect(result.rows[0].selectedStoredDays).toBe(1);
+    expect(result.rows[0].feeVnd).toBe(7000);
+    expect(result.dailyCharges[0].lotAgeDays).toBe(8);
+  });
+
   it('should FEE-001: keeps a one-ton lot free for its first seven days', () => {
     const result = calculate({
       fromDate: activationDate,
