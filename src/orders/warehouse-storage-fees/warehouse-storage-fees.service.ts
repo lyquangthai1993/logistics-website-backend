@@ -208,13 +208,22 @@ export class WarehouseStorageFeesService {
     await this.assertHubExists(hubId);
     const activationDate = businessDate();
     const result = await this.dataSource.transaction(async (manager) => {
-      // Keep activation serialized with new-order inserts while allowing normal
-      // inventory writers' FK KEY SHARE locks on the Hub row. A stronger
-      // FOR UPDATE here can deadlock with writers that lock orders first.
+      // Inventory confirmation paths (including mixed existing/new-order
+      // receipts) lock existing orders before inserting a new order. Follow the
+      // same order-lock-first protocol here to avoid a Hub/order lock cycle.
+      await manager.query(
+        `SELECT "id" FROM "order" WHERE "deletedAt" IS NULL ORDER BY "id" FOR UPDATE`,
+      );
+
+      // New-order inserts take this Hub lock in the migration trigger. Taking it
+      // after order locks serializes the watermark boundary without deadlocking
+      // confirmations that already hold existing orders. NO KEY UPDATE remains
+      // compatible with inventory FK KEY SHARE checks.
       await manager.query(
         'SELECT "id" FROM "hub" WHERE "id" = $1 FOR NO KEY UPDATE',
         [hubId],
       );
+
       const prior = await manager.query(
         'SELECT "id" FROM "warehouse_storage_fee_activation" WHERE "hubId" = $1',
         [hubId],
@@ -236,11 +245,6 @@ export class WarehouseStorageFeesService {
         );
       }
 
-      // Inventory confirmation paths lock order rows before changing the ledger.
-      // Locking the same rows gives activation a consistent, auditable opening balance.
-      await manager.query(
-        `SELECT "id" FROM "order" WHERE "deletedAt" IS NULL ORDER BY "id" FOR UPDATE`,
-      );
       const watermarkRows = await manager.query(
         `SELECT COALESCE(MAX("id"), 0)::int AS "watermark" FROM "order_inventory_transaction"`,
       );
