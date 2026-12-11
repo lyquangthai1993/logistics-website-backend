@@ -76,6 +76,53 @@ export class CreateWarehouseStorageFeeTables1796824017781 implements MigrationIn
       WHERE h."deletedAt" IS NULL
       ON CONFLICT ("hubId", "effectiveFrom") DO NOTHING
     `);
+
+    // The activation snapshot is the report's opening inventory. Mutating a
+    // ledger event at or below its watermark would otherwise make storage-fee
+    // reports disagree with the current inventory ledger. Post-activation
+    // corrections must be recorded as new adjustment transactions.
+    await queryRunner.query(`
+      CREATE OR REPLACE FUNCTION prevent_storage_fee_opening_ledger_mutation()
+      RETURNS trigger AS $$
+      DECLARE activation_watermark integer;
+      BEGIN
+        SELECT a."transactionWatermark"
+          INTO activation_watermark
+          FROM "warehouse_storage_fee_activation" a
+         WHERE a."hubId" = OLD."hubId";
+
+        IF TG_OP = 'DELETE' THEN
+          IF activation_watermark IS NOT NULL AND OLD."id" <= activation_watermark THEN
+            RAISE EXCEPTION 'Storage-fee opening ledger entries are immutable after Hub activation.'
+              USING ERRCODE = '23514',
+                    CONSTRAINT = 'CHK_storage_fee_opening_snapshot_immutable';
+          END IF;
+          RETURN OLD;
+        END IF;
+
+        IF activation_watermark IS NOT NULL
+           AND OLD."id" <= activation_watermark
+           AND (
+             OLD."quantity" IS DISTINCT FROM NEW."quantity"
+             OR OLD."weight" IS DISTINCT FROM NEW."weight"
+             OR OLD."type" IS DISTINCT FROM NEW."type"
+             OR OLD."hubId" IS DISTINCT FROM NEW."hubId"
+             OR OLD."createdAt" IS DISTINCT FROM NEW."createdAt"
+             OR OLD."deletedAt" IS DISTINCT FROM NEW."deletedAt"
+           ) THEN
+          RAISE EXCEPTION 'Storage-fee opening ledger entries are immutable after Hub activation.'
+            USING ERRCODE = '23514',
+                  CONSTRAINT = 'CHK_storage_fee_opening_snapshot_immutable';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await queryRunner.query(`
+      CREATE TRIGGER "TRG_storage_fee_opening_snapshot_immutable"
+      BEFORE UPDATE OR DELETE ON "order_inventory_transaction"
+      FOR EACH ROW EXECUTE FUNCTION prevent_storage_fee_opening_ledger_mutation()
+    `);
   }
 
   public down(queryRunner: QueryRunner): Promise<void> {

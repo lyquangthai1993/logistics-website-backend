@@ -23,7 +23,18 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     let errors: Record<string, any> | string[] | null = null;
     let stack: string | undefined = undefined;
 
-    if (exception instanceof HttpException) {
+    const driverError = (
+      exception as { driverError?: { code?: string; constraint?: string } }
+    )?.driverError;
+
+    if (
+      driverError?.code === '23514' &&
+      driverError.constraint === 'CHK_storage_fee_opening_snapshot_immutable'
+    ) {
+      status = HttpStatus.CONFLICT;
+      message =
+        'Không thể sửa hoặc hoàn tác giao dịch đã được chốt trong tồn mở đầu phí lưu kho. Hãy ghi nhận điều chỉnh tồn hiện tại để báo cáo phí và tồn kho tiếp tục khớp.';
+    } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       const res = exception.getResponse();
 
