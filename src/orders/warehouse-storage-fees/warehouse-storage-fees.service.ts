@@ -125,6 +125,13 @@ export class WarehouseStorageFeesService {
       }),
       this.activationRepository.findOne({ where: { hubId: requestedHubId } }),
     ]);
+    const exceptions = activation
+      ? await this.dataSource.query(
+          `SELECT MIN("orderId")::int AS "orderId", "orderCode", MIN("message") AS "message"
+           FROM "warehouse_storage_fee_opening_exception" WHERE "activationId"=$1 GROUP BY "orderCode" ORDER BY "orderCode"`,
+          [activation.id],
+        )
+      : [];
     return {
       hub: { id: hub.id, code: hub.code, name: hub.name },
       activated: Boolean(activation),
@@ -136,6 +143,8 @@ export class WarehouseStorageFeesService {
             openingWeightKg: activation.openingWeightKg,
             activatedAt: activation.activatedAt,
             activatedByUserId: activation.activatedByUserId,
+            exceptionCount: exceptions.length,
+            exceptions,
           }
         : null,
       versions: versions.map((version) => ({
@@ -247,24 +256,24 @@ export class WarehouseStorageFeesService {
       );
       const transactionWatermark = Number(watermarkRows[0]?.watermark ?? 0);
       const balances = await manager.query(
-        `SELECT tx."orderId", o."orderCode", o."goodsDescription",
+        `WITH balances AS (SELECT tx."orderId", o."orderCode", o."goodsDescription",
                 SUM(CASE WHEN tx."type" IN ('INBOUND', 'ADJUSTMENT') THEN tx."quantity"
                          WHEN tx."type" IN ('OUTBOUND', 'TRANSFER') THEN -tx."quantity"
-                         ELSE 0 END)::bigint::text AS "stockQuantity",
-                SUM(CASE WHEN tx."type" IN ('INBOUND', 'ADJUSTMENT') THEN tx."weight"::numeric
+                         ELSE 0 END)::bigint AS quantity,
+                SUM(CASE WHEN tx."weight"::text IN ('NaN','Infinity','-Infinity') THEN 0::numeric
+                         WHEN tx."type" IN ('INBOUND', 'ADJUSTMENT') THEN tx."weight"::numeric
                          WHEN tx."type" IN ('OUTBOUND', 'TRANSFER') THEN -(tx."weight"::numeric)
-                         ELSE 0::numeric END)::numeric(30,12)::text AS "stockWeightKg",
+                         ELSE 0::numeric END) AS weight,
+                BOOL_OR(tx."weight"::text IN ('NaN','Infinity','-Infinity')) AS "invalidWeight",
                 BOOL_OR(o."deletedAt" IS NOT NULL) AS "orderDeleted"
          FROM "order_inventory_transaction" tx
          JOIN "order" o ON o."id" = tx."orderId"
          WHERE tx."hubId" = $1 AND tx."deletedAt" IS NULL
-         GROUP BY tx."orderId", o."orderCode", o."goodsDescription"
-         HAVING SUM(CASE WHEN tx."type" IN ('INBOUND', 'ADJUSTMENT') THEN tx."quantity"
-                         WHEN tx."type" IN ('OUTBOUND', 'TRANSFER') THEN -tx."quantity"
-                         ELSE 0 END) <> 0
-             OR SUM(CASE WHEN tx."type" IN ('INBOUND', 'ADJUSTMENT') THEN tx."weight"::numeric
-                         WHEN tx."type" IN ('OUTBOUND', 'TRANSFER') THEN -(tx."weight"::numeric)
-                         ELSE 0::numeric END) <> 0`,
+         GROUP BY tx."orderId", o."orderCode", o."goodsDescription")
+         SELECT "orderId", "orderCode", "goodsDescription", quantity::text AS "stockQuantity",
+                CASE WHEN "invalidWeight" OR ABS(weight) >= 1000000000000000000::numeric THEN 'NaN'
+                     ELSE weight::numeric(30,12)::text END AS "stockWeightKg", "orderDeleted"
+         FROM balances WHERE quantity <> 0 OR weight <> 0 OR "invalidWeight"`,
         [hubId],
       );
       const openingLots: Array<{
@@ -272,30 +281,41 @@ export class WarehouseStorageFeesService {
         quantity: string;
         weightKg: string;
       }> = [];
+      const invalidCodes = new Map<string, string>();
       for (const row of balances) {
         const quantity = BigInt(row.stockQuantity);
         const weightKg = String(row.stockWeightKg);
         const weight = Number(weightKg);
         if (row.orderDeleted) {
-          throw new BadRequestException(
-            `Đơn ${row.orderCode} đã xóa mềm nhưng vẫn còn giao dịch tồn tại Hub; cần đối soát trước khi bật phí.`,
+          invalidCodes.set(
+            row.orderCode,
+            'Đơn đã xóa nhưng vẫn còn tồn tại Hub.',
+          );
+        } else if (quantity < 0n || !Number.isFinite(weight) || weight < 0) {
+          invalidCodes.set(
+            row.orderCode,
+            `Tồn âm hoặc khối lượng không hợp lệ: ${quantity} kiện, ${weightKg} kg.`,
+          );
+        } else if (quantity > 0n) {
+          if (weight <= 0)
+            invalidCodes.set(
+              row.orderCode,
+              `Còn ${quantity} kiện nhưng thiếu khối lượng.`,
+            );
+        } else if (weight > 0) {
+          invalidCodes.set(
+            row.orderCode,
+            `Còn ${weightKg} kg nhưng số kiện bằng 0.`,
           );
         }
-        if (quantity < 0n || !Number.isFinite(weight) || weight < 0) {
-          throw new BadRequestException(
-            `Đơn ${row.orderCode} có tồn kho âm hoặc khối lượng không hợp lệ; không thể chốt tồn mở đầu.`,
-          );
-        }
-        if (weight > 0) {
+      }
+      for (const row of balances) {
+        if (!invalidCodes.has(row.orderCode) && Number(row.stockWeightKg) > 0) {
           openingLots.push({
             orderId: Number(row.orderId),
-            quantity: quantity.toString(),
-            weightKg,
+            quantity: String(row.stockQuantity),
+            weightKg: String(row.stockWeightKg),
           });
-        } else if (quantity > 0n) {
-          throw new BadRequestException(
-            `Đơn ${row.orderCode} còn ${quantity} kiện nhưng thiếu khối lượng; không thể bật phí.`,
-          );
         }
       }
 
@@ -325,6 +345,31 @@ export class WarehouseStorageFeesService {
         ],
       );
       const activationId = Number(inserted[0].id);
+      const exceptions = balances.filter((row: any) =>
+        invalidCodes.has(row.orderCode),
+      );
+      for (let offset = 0; offset < exceptions.length; offset += 500) {
+        const parameters: unknown[] = [];
+        const values = exceptions
+          .slice(offset, offset + 500)
+          .map((row: any) => {
+            const start = parameters.length;
+            parameters.push(
+              activationId,
+              hubId,
+              row.orderId,
+              row.orderCode,
+              row.stockQuantity,
+              row.stockWeightKg,
+              invalidCodes.get(row.orderCode),
+            );
+            return `($${start + 1}, $${start + 2}, $${start + 3}, $${start + 4}, $${start + 5}::bigint, $${start + 6}::numeric, $${start + 7})`;
+          });
+        await manager.query(
+          `INSERT INTO "warehouse_storage_fee_opening_exception" ("activationId", "hubId", "orderId", "orderCode", "stockQuantity", "stockWeightKg", "message") VALUES ${values.join(', ')}`,
+          parameters,
+        );
+      }
       for (let offset = 0; offset < openingLots.length; offset += 500) {
         const batch = openingLots.slice(offset, offset + 500);
         const parameters: unknown[] = [];
@@ -353,6 +398,7 @@ export class WarehouseStorageFeesService {
         openingOrderCount: openingLots.length,
         openingQuantity: openingQuantity.toString(),
         openingWeightKg,
+        exceptionCount: invalidCodes.size,
         activatedAt: inserted[0].activatedAt,
       };
     });
