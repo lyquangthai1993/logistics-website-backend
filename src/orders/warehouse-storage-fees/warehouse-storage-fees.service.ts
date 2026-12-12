@@ -121,7 +121,7 @@ export class WarehouseStorageFeesService {
       this.configRepository.find({
         where: { hubId: requestedHubId },
         relations: ['changedBy'],
-        order: { effectiveFrom: 'DESC', id: 'DESC' },
+        order: { fromDate: 'DESC', id: 'DESC' },
       }),
       this.activationRepository.findOne({ where: { hubId: requestedHubId } }),
     ]);
@@ -151,7 +151,9 @@ export class WarehouseStorageFeesService {
         id: version.id,
         feePerTonDay: version.feePerTonDay,
         freeDays: version.freeDays,
-        effectiveFrom: version.effectiveFrom,
+        fromDate: version.fromDate,
+        toDate: version.toDate,
+        effectiveFrom: version.fromDate,
         changedByUserId: version.changedByUserId,
         changedByName: version.changedBy
           ? [version.changedBy.firstName, version.changedBy.lastName]
@@ -171,42 +173,121 @@ export class WarehouseStorageFeesService {
   ) {
     const actor = await this.assertSuperAdmin(user);
     await this.assertHubExists(hubId);
-    const today = businessDate();
-    if (!isValidCalendarDate(dto.effectiveFrom)) {
-      throw new BadRequestException('Ngày hiệu lực không hợp lệ.');
+    const fromDate = dto.fromDate ?? dto.effectiveFrom;
+    if (!fromDate || !isValidCalendarDate(fromDate)) {
+      throw new BadRequestException('Ngày bắt đầu không hợp lệ.');
     }
-    if (dto.effectiveFrom < today) {
+    const toDate = dto.toDate || null;
+    if (toDate && !isValidCalendarDate(toDate)) {
+      throw new BadRequestException('Ngày kết thúc không hợp lệ.');
+    }
+    if (toDate && toDate < fromDate) {
       throw new BadRequestException(
-        'Không thể đặt ngày hiệu lực lùi về quá khứ.',
+        'Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.',
       );
     }
     if (!/^\d{1,18}(?:\.\d{1,6})?$/.test(dto.feePerTonDay)) {
       throw new BadRequestException('Đơn giá không hợp lệ.');
     }
-    const existing = await this.configRepository.findOne({
-      where: { hubId, effectiveFrom: dto.effectiveFrom },
+    const saved = await this.dataSource.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `warehouse-storage-fee-config:${hubId}`,
+      ]);
+      const overlaps = await manager.query(
+        `SELECT "id" FROM "warehouse_storage_fee_config_version"
+         WHERE "hubId"=$1
+           AND "fromDate" <= COALESCE($3::date, 'infinity'::date)
+           AND ("toDate" IS NULL OR "toDate" >= $2::date)
+         LIMIT 1`,
+        [hubId, fromDate, toDate],
+      );
+      if (overlaps.length) {
+        throw new ConflictException(
+          'Khoảng ngày bị trùng với một cấu hình khác của Hub.',
+        );
+      }
+      const entity = manager
+        .getRepository(WarehouseStorageFeeConfigEntity)
+        .create({
+          hubId,
+          feePerTonDay: dto.feePerTonDay,
+          freeDays: dto.freeDays,
+          fromDate,
+          toDate,
+          changedByUserId: actor.id,
+          source: 'SUPER_ADMIN',
+        });
+      return manager
+        .getRepository(WarehouseStorageFeeConfigEntity)
+        .save(entity);
     });
-    if (existing) {
-      throw new ConflictException('Hub đã có phiên bản cấu hình vào ngày này.');
-    }
-    const entity = this.configRepository.create({
-      hubId,
-      feePerTonDay: dto.feePerTonDay,
-      freeDays: dto.freeDays,
-      effectiveFrom: dto.effectiveFrom,
-      changedByUserId: actor.id,
-      source: 'SUPER_ADMIN',
-    });
-    const saved = await this.configRepository.save(entity);
     return {
       id: saved.id,
       hubId,
       feePerTonDay: saved.feePerTonDay,
       freeDays: saved.freeDays,
-      effectiveFrom: saved.effectiveFrom,
+      fromDate: saved.fromDate,
+      toDate: saved.toDate,
+      effectiveFrom: saved.fromDate,
       changedByUserId: saved.changedByUserId,
       createdAt: saved.createdAt,
     };
+  }
+
+  async updateConfigurationInterval(
+    user: AuthenticatedUser,
+    hubId: number,
+    configId: number,
+    requestedToDate: string | null,
+  ) {
+    const actor = await this.assertSuperAdmin(user);
+    await this.assertHubExists(hubId);
+    const toDate = requestedToDate || null;
+    if (toDate && !isValidCalendarDate(toDate)) {
+      throw new BadRequestException('Ngày kết thúc không hợp lệ.');
+    }
+    return this.dataSource.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `warehouse-storage-fee-config:${hubId}`,
+      ]);
+      const [current] = await manager.query(
+        `SELECT "id", "fromDate"::text AS "fromDate", "toDate"::text AS "toDate"
+         FROM "warehouse_storage_fee_config_version"
+         WHERE "id"=$1 AND "hubId"=$2 FOR UPDATE`,
+        [configId, hubId],
+      );
+      if (!current) throw new NotFoundException('Không tìm thấy cấu hình phí.');
+      if (toDate && toDate < current.fromDate) {
+        throw new BadRequestException(
+          'Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.',
+        );
+      }
+      const overlaps = await manager.query(
+        `SELECT "id" FROM "warehouse_storage_fee_config_version"
+         WHERE "hubId"=$1 AND "id"<>$2
+           AND "fromDate" <= COALESCE($4::date, 'infinity'::date)
+           AND ("toDate" IS NULL OR "toDate" >= $3::date)
+         LIMIT 1`,
+        [hubId, configId, current.fromDate, toDate],
+      );
+      if (overlaps.length) {
+        throw new ConflictException(
+          'Khoảng ngày bị trùng với một cấu hình khác của Hub.',
+        );
+      }
+      await manager.query(
+        `UPDATE "warehouse_storage_fee_config_version"
+         SET "toDate"=$3::date, "changedByUserId"=$4
+         WHERE "id"=$1 AND "hubId"=$2`,
+        [configId, hubId, toDate, actor.id],
+      );
+      return {
+        id: configId,
+        hubId,
+        fromDate: current.fromDate,
+        toDate,
+      };
+    });
   }
 
   async activateHub(user: AuthenticatedUser, hubId: number) {
@@ -241,8 +322,9 @@ export class WarehouseStorageFeesService {
       }
       const activeConfig = await manager.query(
         `SELECT "id" FROM "warehouse_storage_fee_config_version"
-         WHERE "hubId" = $1 AND "effectiveFrom" <= $2::date
-         ORDER BY "effectiveFrom" DESC, "id" DESC LIMIT 1`,
+         WHERE "hubId" = $1 AND "fromDate" <= $2::date
+           AND ("toDate" IS NULL OR "toDate" >= $2::date)
+         ORDER BY "fromDate" DESC, "id" DESC LIMIT 1`,
         [hubId, activationDate],
       );
       if (!activeConfig.length) {
@@ -430,6 +512,11 @@ export class WarehouseStorageFeesService {
     if (fromDate > toDate) {
       throw new BadRequestException(
         'Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.',
+      );
+    }
+    if (fromDate < activation.activationDate) {
+      throw new BadRequestException(
+        `Chưa thể tính phí trước ngày Hub bắt đầu theo dõi (${activation.activationDate}).`,
       );
     }
     if (toDate > today) {

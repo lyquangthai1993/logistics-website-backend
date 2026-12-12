@@ -10,7 +10,7 @@ import {
 const integration =
   process.env.STORAGE_FEE_DB_TEST === '1' ? describe : describe.skip;
 integration('storage fee rollup against local database', () => {
-  it('catches up, runs idempotently and rebuilds after a historical edit', async () => {
+  it('should catch up, run idempotently and rebuild after a historical edit', async () => {
     config({ path: '.env', quiet: true });
     if (
       !['localhost', '127.0.0.1', '::1'].includes(
@@ -44,7 +44,7 @@ integration('storage fee rollup against local database', () => {
         [h.hubId],
       );
       await client.query(
-        `UPDATE warehouse_storage_fee_config_version SET "freeDays"=0, "feePerTonDay"=7000 WHERE id=(SELECT id FROM warehouse_storage_fee_config_version WHERE "hubId"=$1 AND "effectiveFrom"<=$2::date ORDER BY "effectiveFrom" DESC LIMIT 1)`,
+        `UPDATE warehouse_storage_fee_config_version SET "freeDays"=0, "feePerTonDay"=7000 WHERE id=(SELECT id FROM warehouse_storage_fee_config_version WHERE "hubId"=$1 AND "fromDate"<=$2::date AND ("toDate" IS NULL OR "toDate">=$2::date) ORDER BY "fromDate" DESC LIMIT 1)`,
         [h.hubId, h.day],
       );
       const inputs = [
@@ -92,7 +92,7 @@ integration('storage fee rollup against local database', () => {
         [h.hubId, h.transactionWatermark],
       )) as StorageFeeEventInput[];
       const configs = await manager.query(
-        `SELECT "effectiveFrom"::text,"feePerTonDay"::text,"freeDays" FROM warehouse_storage_fee_config_version WHERE "hubId"=$1 ORDER BY "effectiveFrom",id`,
+        `SELECT "fromDate"::text,"toDate"::text,"feePerTonDay"::text,"freeDays" FROM warehouse_storage_fee_config_version WHERE "hubId"=$1 ORDER BY "fromDate",id`,
         [h.hubId],
       );
       const direct = calculateWarehouseStorageFees({

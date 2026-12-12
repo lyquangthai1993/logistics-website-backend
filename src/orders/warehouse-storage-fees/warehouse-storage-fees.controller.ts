@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  Patch,
   ParseIntPipe,
   Post,
   Query,
@@ -20,6 +21,7 @@ import { RolesGuard } from '../../roles/roles.guard';
 import { Roles } from '../../roles/roles.decorator';
 import { RoleCode } from '../../roles/roles.enum';
 import { CreateWarehouseStorageFeeConfigDto } from '../dto/create-warehouse-storage-fee-config.dto';
+import { UpdateWarehouseStorageFeeConfigPeriodDto } from '../dto/update-warehouse-storage-fee-config-period.dto';
 import { WarehouseStorageFeeReportQueryDto } from '../dto/warehouse-storage-fee-report-query.dto';
 import { WarehouseStorageFeesService } from './warehouse-storage-fees.service';
 
@@ -77,6 +79,23 @@ export class WarehouseStorageFeesController {
       request.user,
       hubId,
       dto,
+    );
+  }
+
+  @Patch('config/:hubId/:configId/period')
+  @Roles(RoleCode.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Cập nhật ngày kết thúc của khoảng đơn giá' })
+  async updateConfigPeriod(
+    @Request() request: any,
+    @Param('hubId', ParseIntPipe) hubId: number,
+    @Param('configId', ParseIntPipe) configId: number,
+    @Body() body: UpdateWarehouseStorageFeeConfigPeriodDto,
+  ) {
+    return this.storageFees.updateConfigurationInterval(
+      request.user,
+      hubId,
+      configId,
+      body.toDate,
     );
   }
 

@@ -6,10 +6,20 @@ import { advanceCheckpoint, Checkpoint } from './storage-fee-rollup.service';
 import { combineStorageFeeDays } from './storage-fee-rollup-combine';
 
 describe('daily FIFO checkpoint', () => {
-  it('matches direct calculation for every subperiod with multiple lots and rate changes', () => {
+  it('should match direct calculation for every subperiod with multiple lots and rate changes', () => {
     const config = [
-      { effectiveFrom: '2026-01-01', feePerTonDay: '0.500000', freeDays: 0 },
-      { effectiveFrom: '2026-01-03', feePerTonDay: '5.250000', freeDays: 1 },
+      {
+        fromDate: '2026-01-01',
+        toDate: '2026-01-02',
+        feePerTonDay: '0.500000',
+        freeDays: 0,
+      },
+      {
+        fromDate: '2026-01-03',
+        toDate: null,
+        feePerTonDay: '5.250000',
+        freeDays: 1,
+      },
     ];
     const make = (
       id: number,
@@ -80,9 +90,14 @@ describe('daily FIFO checkpoint', () => {
     }
   });
 
-  it('preserves original receipt and cumulative exports for partial dispatch', () => {
+  it('should preserve original receipt and cumulative exports for partial dispatch', () => {
     const config = [
-      { effectiveFrom: '2026-01-01', feePerTonDay: '7000', freeDays: 0 },
+      {
+        fromDate: '2026-01-01',
+        toDate: null,
+        feePerTonDay: '7000',
+        freeDays: 0,
+      },
     ];
     const events: StorageFeeEventInput[] = [
       {
