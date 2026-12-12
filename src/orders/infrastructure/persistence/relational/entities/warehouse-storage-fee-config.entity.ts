@@ -12,7 +12,7 @@ import { HubEntity } from '../../../../../hubs/infrastructure/persistence/relati
 import { UserEntity } from '../../../../../users/infrastructure/persistence/relational/entities/user.entity';
 
 @Entity({ name: 'warehouse_storage_fee_config_version' })
-@Index('UQ_storage_fee_config_hub_effective', ['hubId', 'effectiveFrom'], {
+@Index('UQ_storage_fee_config_hub_from_date', ['hubId', 'fromDate'], {
   unique: true,
 })
 export class WarehouseStorageFeeConfigEntity {
@@ -33,7 +33,10 @@ export class WarehouseStorageFeeConfigEntity {
   freeDays: number;
 
   @Column({ type: 'date' })
-  effectiveFrom: string;
+  fromDate: string;
+
+  @Column({ type: 'date', nullable: true })
+  toDate: string | null;
 
   @Column({ type: 'int', nullable: true })
   changedByUserId: number | null;

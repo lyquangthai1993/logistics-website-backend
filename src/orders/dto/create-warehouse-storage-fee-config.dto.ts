@@ -1,6 +1,13 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsString, Matches, Max, Min } from 'class-validator';
+import {
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  Min,
+} from 'class-validator';
 
 export class CreateWarehouseStorageFeeConfigDto {
   @ApiProperty({
@@ -20,11 +27,25 @@ export class CreateWarehouseStorageFeeConfigDto {
   @Max(3650)
   freeDays: number;
 
-  @ApiProperty({
-    example: '2026-12-10',
-    description: 'Ngày hiệu lực theo Asia/Saigon',
-  })
+  @ApiProperty({ example: '2026-12-10', description: 'Ngày bắt đầu áp dụng' })
   @IsString()
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
-  effectiveFrom: string;
+  fromDate?: string;
+
+  @ApiProperty({ required: false, deprecated: true })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effectiveFrom?: string;
+
+  @ApiProperty({
+    example: '2026-12-31',
+    required: false,
+    nullable: true,
+    description: 'Ngày kết thúc áp dụng, bỏ trống để áp dụng vô thời hạn',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  toDate?: string | null;
 }

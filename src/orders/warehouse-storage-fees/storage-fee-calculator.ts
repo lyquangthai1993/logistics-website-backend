@@ -1,5 +1,6 @@
 export type StorageFeeConfigInput = {
-  effectiveFrom: string;
+  fromDate: string;
+  toDate: string | null;
   feePerTonDay: string;
   freeDays: number;
 };
@@ -181,15 +182,16 @@ export function calculateWarehouseStorageFees(input: {
     throw new Error('Processing start cannot precede activation');
   }
   const configs = [...input.configs].sort((a, b) =>
-    a.effectiveFrom.localeCompare(b.effectiveFrom),
+    a.fromDate.localeCompare(b.fromDate),
   );
   const configByDay = new Map<string, StorageFeeConfigInput>();
-  let activeConfig: StorageFeeConfigInput | undefined;
   for (const date of dateRange(processingStartDate, input.toDate)) {
-    while (configs.length > 0 && configs[0].effectiveFrom <= date) {
-      activeConfig = configs.shift();
-    }
-    if (activeConfig) configByDay.set(date, activeConfig);
+    const config = configs.find(
+      (candidate) =>
+        candidate.fromDate <= date &&
+        (candidate.toDate === null || candidate.toDate >= date),
+    );
+    if (config) configByDay.set(date, config);
   }
 
   const orderCodes = new Set([

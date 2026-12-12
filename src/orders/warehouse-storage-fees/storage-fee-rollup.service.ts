@@ -174,7 +174,7 @@ export class StorageFeeRollupService {
         };
       }
       const configs = await manager.query(
-        `SELECT "effectiveFrom"::text, "feePerTonDay"::text, "freeDays" FROM "warehouse_storage_fee_config_version" WHERE "hubId"=$1 ORDER BY "effectiveFrom", id`,
+        `SELECT "fromDate"::text, "toDate"::text, "feePerTonDay"::text, "freeDays" FROM "warehouse_storage_fee_config_version" WHERE "hubId"=$1 ORDER BY "fromDate", id`,
         [hubId],
       );
       let processed = 0;

@@ -1,12 +1,14 @@
 import {
   calculateWarehouseStorageFees,
   type StorageFeeEventInput,
+  type StorageFeeConfigInput,
   type StorageFeeOpeningLotInput,
 } from './storage-fee-calculator';
 
 const activationDate = '2026-01-01';
-const defaultConfig = {
-  effectiveFrom: activationDate,
+const defaultConfig: StorageFeeConfigInput = {
+  fromDate: activationDate,
+  toDate: null,
   feePerTonDay: '7000',
   freeDays: 7,
 };
@@ -53,6 +55,7 @@ function event(
 }
 
 function calculate(args: {
+  activationDate?: string;
   fromDate: string;
   toDate: string;
   openings?: StorageFeeOpeningLotInput[];
@@ -60,7 +63,7 @@ function calculate(args: {
   configs?: (typeof defaultConfig)[];
 }) {
   return calculateWarehouseStorageFees({
-    activationDate,
+    activationDate: args.activationDate ?? activationDate,
     fromDate: args.fromDate,
     toDate: args.toDate,
     openings: args.openings ?? [],
@@ -70,7 +73,7 @@ function calculate(args: {
 }
 
 describe('calculateWarehouseStorageFees', () => {
-  it('retains reconciliation warnings across days without activity', () => {
+  it('should retain reconciliation warnings across days without activity', () => {
     const warning = {
       orderId: 1,
       orderCode: 'TEST-1',
@@ -89,7 +92,7 @@ describe('calculateWarehouseStorageFees', () => {
     expect(result.warnings).toEqual([warning]);
   });
 
-  it('continues FIFO from the previous day with original lot identity', () => {
+  it('should continue FIFO from the previous day with original lot identity', () => {
     const events = [
       event(1, 'INBOUND', '2026-01-08', '500'),
       event(2, 'OUTBOUND', '2026-01-09', '1200'),
@@ -121,7 +124,7 @@ describe('calculateWarehouseStorageFees', () => {
     expect(second.nextOpenings).toEqual(full.nextOpenings);
   });
 
-  it('processes a checkpoint from its next day while preserving lot age', () => {
+  it('should process a checkpoint from its next day while preserving lot age', () => {
     const result = calculateWarehouseStorageFees({
       activationDate,
       processingStartDate: '2026-01-08',
@@ -274,8 +277,13 @@ describe('calculateWarehouseStorageFees', () => {
       toDate: '2026-01-09',
       openings: [opening('1000')],
       configs: [
-        defaultConfig,
-        { effectiveFrom: '2026-01-09', feePerTonDay: '14000', freeDays: 7 },
+        { ...defaultConfig, toDate: '2026-01-08' },
+        {
+          fromDate: '2026-01-09',
+          toDate: null,
+          feePerTonDay: '14000',
+          freeDays: 7,
+        },
       ],
     });
     expect(result.rows[0].feeVnd).toBe(21000);
@@ -291,14 +299,73 @@ describe('calculateWarehouseStorageFees', () => {
       toDate: '2026-01-09',
       openings: [opening('1000')],
       configs: [
-        defaultConfig,
-        { effectiveFrom: '2026-01-09', feePerTonDay: '7000', freeDays: 10 },
+        { ...defaultConfig, toDate: '2026-01-08' },
+        {
+          fromDate: '2026-01-09',
+          toDate: null,
+          feePerTonDay: '7000',
+          freeDays: 10,
+        },
       ],
     });
     expect(result.rows[0].feeVnd).toBe(7000);
     expect(result.dailyCharges.map((line) => line.chargeDate)).toEqual([
       '2026-01-08',
     ]);
+  });
+
+  it('should apply a finite price interval only to days inside that interval', () => {
+    const result = calculate({
+      activationDate: '2026-01-02',
+      fromDate: '2026-01-02',
+      toDate: '2026-01-02',
+      openings: [opening('1000', '2026-01-02')],
+      configs: [
+        {
+          fromDate: '2026-01-02',
+          toDate: '2026-01-02',
+          feePerTonDay: '7000',
+          freeDays: 0,
+        },
+      ],
+    });
+
+    expect(result.dailyCharges.map((line) => line.chargeDate)).toEqual([
+      '2026-01-02',
+    ]);
+    expect(result.rows[0].feeVnd).toBe(7000);
+    expect(result.rows[0].qualityStatus).toBe('OK');
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('should treat a null interval end as unlimited', () => {
+    const result = calculate({
+      fromDate: '2026-01-01',
+      toDate: '2026-01-03',
+      openings: [opening('1000')],
+      configs: [
+        {
+          fromDate: '2026-01-01',
+          toDate: '2026-01-01',
+          feePerTonDay: '7000',
+          freeDays: 0,
+        },
+        {
+          fromDate: '2026-01-02',
+          toDate: null,
+          feePerTonDay: '7000',
+          freeDays: 0,
+        },
+      ],
+    });
+
+    expect(result.dailyCharges.map((line) => line.chargeDate)).toEqual([
+      '2026-01-01',
+      '2026-01-02',
+      '2026-01-03',
+    ]);
+    expect(result.rows[0].feeVnd).toBe(21000);
+    expect(result.warnings).toEqual([]);
   });
 
   it('should RPT-007: excludes anomalous orders from fees and states why', () => {
