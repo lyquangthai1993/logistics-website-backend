@@ -36,6 +36,7 @@ import { OrderActivityLogService } from './order-activity-log.service';
 import {
   DRAFT_LIKE_STATUSES,
   OperationalLedgerService,
+  WAREHOUSE_DRAFT_STATUSES,
 } from './operational-ledger.service';
 import { RoleEnum } from '../roles/roles.enum';
 import {
@@ -105,6 +106,7 @@ export interface WarehouseOrdersResult {
 
 /** Status groups used by warehouse tabs & KPI cards (values of the hub-scoped status). */
 const WAITING_STATUSES = ['DRAFT', 'PENDING', 'PENDING_INBOUND', 'WAITING'];
+const DRAFT_STATUSES = WAREHOUSE_DRAFT_STATUSES;
 const STORED_STATUSES = ['INBOUND', 'STORED', 'LUU_KHO', 'IN_WAREHOUSE'];
 const DISPATCHED_STATUSES = [
   'COMPLETED_INBOUND',
@@ -685,8 +687,16 @@ export class WarehouseService {
             );
           }
           break;
-        case 'WAITING':
         case 'DRAFT':
+          q.andWhere(`${statusExpr} IN (${sqlList(DRAFT_STATUSES)})`);
+          if (useHubContext) {
+            q.andWhere(
+              'COALESCE(order.currentHubId, order.originHubId) = :userHubId',
+              { userHubId },
+            );
+          }
+          break;
+        case 'WAITING':
           q.andWhere(`${statusExpr} IN (${sqlList(WAITING_STATUSES)})`);
           break;
         case 'CUSTOMER':
@@ -8493,6 +8503,10 @@ export class WarehouseService {
     reason?: string,
     bearerToken?: string | null,
   ) {
+    void _reason;
+    void _bearerToken;
+    void _newWeight;
+    void _newVolume;
     const roleId = Number(
       user?.role?.id || (typeof user?.role === 'number' ? user.role : 0),
     );
