@@ -421,6 +421,11 @@ export class OperationalLedgerService {
     return `EXISTS (SELECT 1 FROM "trip_stop" pits WHERE pits."tripCode" = order.currentTripCode AND pits."hubId" = :userHubId AND pits."status" = 'PENDING' AND pits."deletedAt" IS NULL AND (order.destinationHubId = :userHubId OR order.destinationHubId IS NULL OR NOT EXISTS (SELECT 1 FROM "trip_stop" pits2 WHERE pits2."tripCode" = pits."tripCode" AND pits2."hubId" = order.destinationHubId AND pits2."deletedAt" IS NULL)))`;
   }
 
+  /** A transfer is not a warehouse inbound order while its receiving stop is pending. */
+  pendingTransferInboundAtHubSql(): string {
+    return `EXISTS (SELECT 1 FROM "trip_stop" ptis JOIN "trip" ptit ON ptit."tripCode" = ptis."tripCode" AND ptit."deletedAt" IS NULL WHERE ptis."tripCode" = order.currentTripCode AND ptis."hubId" = :userHubId AND ptis."status" = 'PENDING' AND ptis."deletedAt" IS NULL AND ptit."type" = 'TRANSFER')`;
+  }
+
   /** An unreceived inbound draft belongs to the hub on its pending trip row. */
   pendingInboundDraftAtHubSql(): string {
     return `EXISTS (SELECT 1 FROM "trip" pibt WHERE pibt."orderId" = order.id AND pibt."originHubId" = :userHubId AND pibt."type" = 'INBOUND' AND pibt."status" IN ('PENDING', 'WAITING') AND pibt."deletedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM "order_inventory_transaction" pibtx WHERE pibtx."orderId" = pibt."orderId" AND (pibtx."tripId" = pibt."id" OR (pibt."tripCode" IS NOT NULL AND pibtx."tripCode" = pibt."tripCode")) AND pibtx."type" = 'INBOUND' AND pibtx."deletedAt" IS NULL))`;
