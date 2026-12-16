@@ -11,6 +11,9 @@ import { OrderCodeService } from './order-code.service';
 /** Statuses meaning "order still a draft at its creating hub". */
 export const DRAFT_LIKE_STATUSES = ['DRAFT', 'PENDING', 'WAITING'];
 
+/** Context-aware warehouse status for the operator's "Đơn nháp" tab. */
+export const WAREHOUSE_DRAFT_STATUSES = ['DRAFT'];
+
 /**
  * Master Contract fields — immutable once the order leaves DRAFT.
  * Only SUPER_ADMIN may change them via PATCH /orders/:id/admin-override (with audit reason).
@@ -439,10 +442,10 @@ export class OperationalLedgerService {
   hubStatusSql(): string {
     const draftList = DRAFT_LIKE_STATUSES.map((s) => `'${s}'`).join(', ');
     return `(CASE
-      WHEN order.status IN (${draftList}) AND COALESCE(order.currentHubId, order.originHubId) = :userHubId THEN 'DRAFT'
       WHEN ${this.hubStockSql()} > 0 THEN 'INBOUND'
-      WHEN ${this.pendingInboundDraftAtHubSql()} THEN 'DRAFT'
+      WHEN ${this.pendingInboundDraftAtHubSql()} THEN 'PENDING_INBOUND'
       WHEN ${this.pendingInboundSql()} THEN 'PENDING_INBOUND'
+      WHEN order.status IN (${draftList}) AND COALESCE(order.currentHubId, order.originHubId) = :userHubId THEN 'DRAFT'
       WHEN ${this.hubDispatchedSql()} AND ${this.hubStockSql()} <= 0 THEN 'COMPLETED_INBOUND'
       WHEN (order.remainingQuantity = 0 OR order.outboundQuantity >= order.totalQuantity) THEN 'COMPLETED_INBOUND'
       WHEN order.status IN ('INBOUND', 'STORED', 'LUU_KHO', 'IN_WAREHOUSE') AND ${this.hubStockSql()} <= 0 THEN 'COMPLETED_INBOUND'

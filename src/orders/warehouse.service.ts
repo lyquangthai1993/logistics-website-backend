@@ -36,6 +36,7 @@ import { OrderActivityLogService } from './order-activity-log.service';
 import {
   DRAFT_LIKE_STATUSES,
   OperationalLedgerService,
+  WAREHOUSE_DRAFT_STATUSES,
 } from './operational-ledger.service';
 import { RoleEnum } from '../roles/roles.enum';
 import {
@@ -105,7 +106,7 @@ export interface WarehouseOrdersResult {
 
 /** Status groups used by warehouse tabs & KPI cards (values of the hub-scoped status). */
 const WAITING_STATUSES = ['DRAFT', 'PENDING', 'PENDING_INBOUND', 'WAITING'];
-const DRAFT_STATUSES = DRAFT_LIKE_STATUSES;
+const DRAFT_STATUSES = WAREHOUSE_DRAFT_STATUSES;
 const STORED_STATUSES = ['INBOUND', 'STORED', 'LUU_KHO', 'IN_WAREHOUSE'];
 const DISPATCHED_STATUSES = [
   'COMPLETED_INBOUND',
@@ -719,6 +720,12 @@ export class WarehouseService {
           break;
         case 'DRAFT':
           q.andWhere(`${statusExpr} IN (${sqlList(DRAFT_STATUSES)})`);
+          if (useHubContext) {
+            q.andWhere(
+              'COALESCE(order.currentHubId, order.originHubId) = :userHubId',
+              { userHubId },
+            );
+          }
           break;
         case 'WAITING':
           q.andWhere(`${statusExpr} IN (${sqlList(WAITING_STATUSES)})`);
@@ -1006,8 +1013,10 @@ export class WarehouseService {
                   : 0)
             );
           }, 0);
-      const ledgerHubWeight = Math.round(signedHubMetric('weight') * 1000) / 1000;
-      const ledgerHubVolume = Math.round(signedHubMetric('volume') * 1000) / 1000;
+      const ledgerHubWeight =
+        Math.round(signedHubMetric('weight') * 1000) / 1000;
+      const ledgerHubVolume =
+        Math.round(signedHubMetric('volume') * 1000) / 1000;
 
       const inboundTxs = hubTxs
         .filter((t) => t.type === InventoryTransactionType.INBOUND)
@@ -1243,21 +1252,13 @@ export class WarehouseService {
           ? 0
           : view?.hubWeight !== undefined
             ? Math.max(0, ledgerHubWeight)
-            : Math.max(
-                0,
-                round3Metric(
-                  baseTotalWeight - exportedWeight,
-                ),
-              );
+            : Math.max(0, round3Metric(baseTotalWeight - exportedWeight));
       const remainingVolume =
         onHandQtyForMetrics <= 0
           ? 0
           : view?.hubVolume !== undefined
             ? Math.max(0, ledgerHubVolume)
-            : Math.max(
-                0,
-                round3Metric(baseTotalVolume - exportedVolume),
-              );
+            : Math.max(0, round3Metric(baseTotalVolume - exportedVolume));
 
       return {
         ...item,
@@ -1659,28 +1660,17 @@ export class WarehouseService {
     // from the physical warehouse ledger. Keep on-hand weight/volume tied to
     // ledger stock; expose reservations separately through effectiveHubStock
     // and the pending outbound fields above.
-    const hasPhysicalHubStock =
-      (normalizedHubStock ?? effectiveRemaining) > 0;
-    const groupRemainingWeight =
-      !hasPhysicalHubStock
-        ? 0
-        : first.hubWeight !== undefined
-          ? Math.max(0, round3(sum((it) => Number(it.hubWeight) || 0)))
-          : Math.max(
-              0,
-              round3(
-                groupTotalWeight - groupExportedWeight,
-              ),
-            );
-    const groupRemainingVolume =
-      !hasPhysicalHubStock
-        ? 0
-        : first.hubVolume !== undefined
-          ? Math.max(0, round3(sum((it) => Number(it.hubVolume) || 0)))
-          : Math.max(
-              0,
-              round3(groupTotalVolume - groupExportedVolume),
-            );
+    const hasPhysicalHubStock = (normalizedHubStock ?? effectiveRemaining) > 0;
+    const groupRemainingWeight = !hasPhysicalHubStock
+      ? 0
+      : first.hubWeight !== undefined
+        ? Math.max(0, round3(sum((it) => Number(it.hubWeight) || 0)))
+        : Math.max(0, round3(groupTotalWeight - groupExportedWeight));
+    const groupRemainingVolume = !hasPhysicalHubStock
+      ? 0
+      : first.hubVolume !== undefined
+        ? Math.max(0, round3(sum((it) => Number(it.hubVolume) || 0)))
+        : Math.max(0, round3(groupTotalVolume - groupExportedVolume));
 
     // The warehouse list and its ALL/stored totals represent stock still held,
     // while completed and draft views keep their full order metrics.
@@ -3293,8 +3283,9 @@ export class WarehouseService {
                   type: InventoryTransactionType.INBOUND,
                 },
               });
-              const tripAllocation = prevTripByOrderId.get(found.id)
-                ?.quantityAllocated;
+              const tripAllocation = prevTripByOrderId.get(
+                found.id,
+              )?.quantityAllocated;
               if (tripAllocation != null && tripAllocation > 0) {
                 const receivedForTrip = priorReceipts.reduce(
                   (sum, tx) => sum + Number(tx.quantity || 0),
@@ -3366,7 +3357,8 @@ export class WarehouseService {
               found.inboundQuantity =
                 (Number(found.inboundQuantity) || 0) + actualQty;
               if (
-                Number(found.inboundQuantity) > (Number(found.totalQuantity) || 0)
+                Number(found.inboundQuantity) >
+                (Number(found.totalQuantity) || 0)
               ) {
                 found.totalQuantity = Number(found.inboundQuantity);
                 found.totalWeight =
@@ -4330,13 +4322,17 @@ export class WarehouseService {
           item?.weightToExport ??
             (qtyToExport === effectiveAvailable
               ? remWeightBefore
-              : Math.round((remWeightBefore * qtyToExport / effectiveAvailable) * 1000) / 1000),
+              : Math.round(
+                  ((remWeightBefore * qtyToExport) / effectiveAvailable) * 1000,
+                ) / 1000),
         );
         const volume = Number(
           item?.volumeToExport ??
             (qtyToExport === effectiveAvailable
               ? remVolumeBefore
-              : Math.round((remVolumeBefore * qtyToExport / effectiveAvailable) * 1000) / 1000),
+              : Math.round(
+                  ((remVolumeBefore * qtyToExport) / effectiveAvailable) * 1000,
+                ) / 1000),
         );
 
         const tripNotes = isTransferLine
@@ -4520,7 +4516,12 @@ export class WarehouseService {
   ): Promise<void> {
     if (!originHubId) return;
     const stops = await manager.query<
-      Array<{ id: number; hubId: number; stopType: string; stopSequence: number }>
+      Array<{
+        id: number;
+        hubId: number;
+        stopType: string;
+        stopSequence: number;
+      }>
     >(
       `SELECT id, "hubId", "stopType", "stopSequence"
        FROM "trip_stop"
@@ -4529,18 +4530,16 @@ export class WarehouseService {
       [tripCode],
     );
     const originIndex = stops.findIndex(
-      (stop) => Number(stop.hubId) === originHubId && stop.stopType === 'ORIGIN',
+      (stop) =>
+        Number(stop.hubId) === originHubId && stop.stopType === 'ORIGIN',
     );
     const downstreamStops = stops.filter(
       (stop, index) =>
-        stop.stopType !== 'ORIGIN' &&
-        (originIndex < 0 || index > originIndex),
+        stop.stopType !== 'ORIGIN' && (originIndex < 0 || index > originIndex),
     );
 
     for (const stop of downstreamStops) {
-      const configs = await manager.query<
-        Array<{ transitDays: number }>
-      >(
+      const configs = await manager.query<Array<{ transitDays: number }>>(
         `SELECT "transitDays"
          FROM "hub_transit_route_config"
          WHERE "originHubId" = $1
@@ -4561,10 +4560,7 @@ export class WarehouseService {
       const legDays = Number(configs[0]?.transitDays);
       if (!Number.isInteger(legDays) || legDays < 1) continue;
 
-      const estimatedArrivalDate = addTransitDays(
-        dispatchDate,
-        legDays,
-      );
+      const estimatedArrivalDate = addTransitDays(dispatchDate, legDays);
       if (!estimatedArrivalDate) continue;
 
       await manager.query(
@@ -4887,13 +4883,19 @@ export class WarehouseService {
               item?.weightToExport ??
                 (qty === effectiveAvailable
                   ? draftRemWeightBefore
-              : Math.round((draftRemWeightBefore * qty / effectiveAvailable) * 1000) / 1000),
+                  : Math.round(
+                      ((draftRemWeightBefore * qty) / effectiveAvailable) *
+                        1000,
+                    ) / 1000),
             ),
             volumeAllocated: Number(
               item?.volumeToExport ??
                 (qty === effectiveAvailable
                   ? draftRemVolumeBefore
-              : Math.round((draftRemVolumeBefore * qty / effectiveAvailable) * 1000) / 1000),
+                  : Math.round(
+                      ((draftRemVolumeBefore * qty) / effectiveAvailable) *
+                        1000,
+                    ) / 1000),
             ),
             assignedByUserId: user.id,
             notes: isTransferLine
@@ -6803,7 +6805,6 @@ export class WarehouseService {
       // manifest can include cargo that never arrived at this stop.
       const tripInboundTxs = scopedTxs;
       const inboundTx = tripInboundTxs[0] ?? null;
-
 
       if (!hasCompletedStop && !inboundTx) {
         throw new BadRequestException(
@@ -8874,6 +8875,10 @@ export class WarehouseService {
     _newWeight?: number,
     _newVolume?: number,
   ) {
+    void _reason;
+    void _bearerToken;
+    void _newWeight;
+    void _newVolume;
     const roleId = Number(
       user?.role?.id || (typeof user?.role === 'number' ? user.role : 0),
     );
@@ -8892,13 +8897,17 @@ export class WarehouseService {
       );
     }
 
-    const txRepo = this.dataSource.getRepository(OrderInventoryTransactionEntity);
+    const txRepo = this.dataSource.getRepository(
+      OrderInventoryTransactionEntity,
+    );
     const tx = await txRepo.findOne({
       where: { id: transactionId },
       withDeleted: true,
     });
     if (!tx) {
-      throw new NotFoundException('Không tìm thấy giao dịch kho cần điều chỉnh.');
+      throw new NotFoundException(
+        'Không tìm thấy giao dịch kho cần điều chỉnh.',
+      );
     }
     if (tx.deletedAt) {
       throw new BadRequestException(
@@ -8985,7 +8994,10 @@ export class WarehouseService {
 
     // Map running balance independently per Hub while preserving the immutable invoice history.
     const round3Metric = (n: number) => Math.round(n * 1000) / 1000;
-    const balancesByHub = new Map<number, { quantity: number; weight: number; volume: number }>();
+    const balancesByHub = new Map<
+      number,
+      { quantity: number; weight: number; volume: number }
+    >();
     let totalInWeight = 0;
     let totalInVolume = 0;
     let totalOutWeight = 0;
@@ -9001,7 +9013,11 @@ export class WarehouseService {
       const w = Number(tx.weight) || 0;
       const v = Number(tx.volume) || 0;
       const hubKey = Number(tx.hubId ?? 0);
-      const balance = balancesByHub.get(hubKey) ?? { quantity: 0, weight: 0, volume: 0 };
+      const balance = balancesByHub.get(hubKey) ?? {
+        quantity: 0,
+        weight: 0,
+        volume: 0,
+      };
       if (!isDeleted) {
         if (isIn) {
           balance.quantity += q;
@@ -9069,10 +9085,16 @@ export class WarehouseService {
       totalInVolume + totalAdjustmentVolume,
     );
     const effectiveRemWeight = round3Metric(
-      [...balancesByHub.values()].reduce((sum, balance) => sum + balance.weight, 0),
+      [...balancesByHub.values()].reduce(
+        (sum, balance) => sum + balance.weight,
+        0,
+      ),
     );
     const effectiveRemVolume = round3Metric(
-      [...balancesByHub.values()].reduce((sum, balance) => sum + balance.volume, 0),
+      [...balancesByHub.values()].reduce(
+        (sum, balance) => sum + balance.volume,
+        0,
+      ),
     );
 
     return {
