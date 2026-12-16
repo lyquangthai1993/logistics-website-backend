@@ -8503,10 +8503,6 @@ export class WarehouseService {
     reason?: string,
     bearerToken?: string | null,
   ) {
-    void _reason;
-    void _bearerToken;
-    void _newWeight;
-    void _newVolume;
     const roleId = Number(
       user?.role?.id || (typeof user?.role === 'number' ? user.role : 0),
     );
@@ -8876,6 +8872,10 @@ export class WarehouseService {
     _newWeight?: number,
     _newVolume?: number,
   ) {
+    void _reason;
+    void _bearerToken;
+    void _newWeight;
+    void _newVolume;
     const roleId = Number(
       user?.role?.id || (typeof user?.role === 'number' ? user.role : 0),
     );
