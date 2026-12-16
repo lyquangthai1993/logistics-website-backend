@@ -22,6 +22,7 @@ import { UserEntity } from '../users/infrastructure/persistence/relational/entit
 import { RoleEnum } from '../roles/roles.enum';
 import { NotificationsService } from '../notifications/notifications.service';
 import { WarehouseService } from './warehouse.service';
+import { DRAFT_LIKE_STATUSES } from './operational-ledger.service';
 
 export type ReportDirection = 'OUTBOUND' | 'INBOUND' | 'STORAGE' | 'ALL';
 
@@ -3449,40 +3450,30 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         AND report_hub."deletedAt" IS NULL
         AND o."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
         AND (
-          (o.status IN ('DRAFT', 'PENDING', 'WAITING')
-           AND COALESCE(o."currentHubId", o."originHubId") = contexts."hubId")
-          OR (o.status IN ('DRAFT', 'PENDING', 'PENDING_INBOUND', 'WAITING')
-              AND NOT EXISTS (
-                SELECT 1 FROM "order_inventory_transaction" stock_tx
-                WHERE stock_tx."orderId" = o.id
-                  AND stock_tx."hubId" = contexts."hubId"
-                  AND stock_tx."deletedAt" IS NULL
-                  AND stock_tx."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
-                GROUP BY stock_tx."orderId", stock_tx."hubId"
-                HAVING SUM(CASE WHEN stock_tx.type = 'INBOUND' THEN stock_tx.quantity
-                                WHEN stock_tx.type = 'ADJUSTMENT' THEN stock_tx.quantity
-                                WHEN stock_tx.type IN ('OUTBOUND', 'TRANSFER') THEN -stock_tx.quantity
-                                ELSE 0 END) > 0
-              ))
-          OR EXISTS (
-            SELECT 1 FROM "trip_stop" pending_stop
-            WHERE pending_stop."tripCode" = o."currentTripCode"
-              AND pending_stop."hubId" = contexts."hubId"
-              AND pending_stop.status = 'PENDING'
-              AND pending_stop."deletedAt" IS NULL
-              AND o."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
-              AND (o."destinationHubId" = pending_stop."hubId"
-                   OR o."destinationHubId" IS NULL
-                   OR NOT EXISTS (
-                     SELECT 1 FROM "trip_stop" final_stop
-                     WHERE final_stop."tripCode" = pending_stop."tripCode"
-                       AND final_stop."hubId" = o."destinationHubId"
-                       AND final_stop."deletedAt" IS NULL
-                   ))
+          (
+            o.status = ANY($3::text[])
+            AND COALESCE(o."currentHubId", o."originHubId") = contexts."hubId"
+            AND NOT EXISTS (
+              SELECT 1 FROM "trip" pending_inbound_draft
+              WHERE pending_inbound_draft."orderId" = o.id
+                AND pending_inbound_draft."originHubId" = contexts."hubId"
+                AND pending_inbound_draft.type = 'INBOUND'
+                AND pending_inbound_draft.status IN ('PENDING', 'WAITING')
+                AND pending_inbound_draft."deletedAt" IS NULL
+                AND NOT EXISTS (
+                  SELECT 1 FROM "order_inventory_transaction" pending_inbound_tx
+                  WHERE pending_inbound_tx."orderId" = pending_inbound_draft."orderId"
+                    AND (pending_inbound_tx."tripId" = pending_inbound_draft.id
+                         OR (pending_inbound_draft."tripCode" IS NOT NULL
+                             AND pending_inbound_tx."tripCode" = pending_inbound_draft."tripCode"))
+                    AND pending_inbound_tx.type = 'INBOUND'
+                    AND pending_inbound_tx."deletedAt" IS NULL
+                )
+            )
           )
         )
     `,
-      [options?.hubId ?? null, reportDate],
+      [options?.hubId ?? null, reportDate, DRAFT_LIKE_STATUSES],
     );
 
     const rawIncomingTrips = await this.dataSource.query(
