@@ -644,6 +644,11 @@ export class WarehouseService {
           'userHubId',
           userHubId,
         );
+        // Transfer stops are handled by the transfer workflow, not warehouse inbound.
+        // Keep an order visible when this hub already holds physical stock for it.
+        q.andWhere(
+          `NOT (${this.ledgerService.pendingTransferInboundAtHubSql()} AND ${this.ledgerService.hubStockSql()} <= 0)`,
+        );
       }
       if (flowUpper === 'OUTBOUND_LOOKUP') {
         const pendingInboundExistsSql = `EXISTS (SELECT 1 FROM "trip" pinbt WHERE pinbt."orderId" = order.id AND pinbt."type" = 'INBOUND' AND pinbt."status" IN ('PENDING', 'WAITING') AND pinbt."deletedAt" IS NULL ${useHubContext ? 'AND (pinbt."originHubId" = :userHubId OR pinbt."originHubId" IS NULL)' : ''} AND NOT EXISTS (SELECT 1 FROM "order_inventory_transaction" pinbtx WHERE pinbtx."orderId" = pinbt."orderId" AND (pinbtx."tripId" = pinbt."id" OR (pinbt."tripCode" IS NOT NULL AND pinbtx."tripCode" = pinbt."tripCode")) AND pinbtx."type" = 'INBOUND' AND pinbtx."deletedAt" IS NULL))`;
