@@ -3438,6 +3438,28 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
          AND stop."deletedAt" IS NULL
         WHERE o."deletedAt" IS NULL
           AND o."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        UNION
+        SELECT pending_inbound_draft."orderId", pending_inbound_draft."originHubId"
+        FROM "trip" pending_inbound_draft
+        JOIN "order" o ON o.id = pending_inbound_draft."orderId"
+        WHERE o."deletedAt" IS NULL
+          AND o."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          AND pending_inbound_draft."originHubId" IS NOT NULL
+          AND pending_inbound_draft.type = 'INBOUND'
+          AND pending_inbound_draft.status IN ('PENDING', 'WAITING')
+          AND pending_inbound_draft."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          AND pending_inbound_draft."assignedByUserId" IS NOT NULL
+          AND pending_inbound_draft."deletedAt" IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM "order_inventory_transaction" pending_inbound_tx
+            WHERE pending_inbound_tx."orderId" = pending_inbound_draft."orderId"
+              AND (pending_inbound_tx."tripId" = pending_inbound_draft.id
+                   OR (pending_inbound_draft."tripCode" IS NOT NULL
+                       AND pending_inbound_tx."tripCode" = pending_inbound_draft."tripCode"))
+              AND pending_inbound_tx.type = 'INBOUND'
+              AND pending_inbound_tx."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND pending_inbound_tx."deletedAt" IS NULL
+          )
       )
       SELECT o.id, o."orderCode", o.province,
              o."destinationHub", o."totalQuantity", o."totalWeight",
@@ -3449,27 +3471,43 @@ export class AdminReportsService implements OnModuleInit, OnModuleDestroy {
         AND report_hub.level = 1
         AND report_hub."deletedAt" IS NULL
         AND o."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+        AND NOT EXISTS (
+          SELECT 1 FROM "order_inventory_transaction" draft_stock
+          WHERE draft_stock."orderId" = o.id
+            AND draft_stock."hubId" = contexts."hubId"
+            AND draft_stock."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+            AND draft_stock."deletedAt" IS NULL
+          GROUP BY draft_stock."orderId"
+          HAVING SUM(CASE
+            WHEN draft_stock.type IN ('INBOUND', 'ADJUSTMENT') THEN draft_stock.quantity
+            WHEN draft_stock.type IN ('OUTBOUND', 'TRANSFER') THEN -draft_stock.quantity
+            ELSE 0
+          END) > 0
+        )
         AND (
           (
             o.status = ANY($3::text[])
             AND COALESCE(o."currentHubId", o."originHubId") = contexts."hubId"
-            AND NOT EXISTS (
-              SELECT 1 FROM "trip" pending_inbound_draft
-              WHERE pending_inbound_draft."orderId" = o.id
-                AND pending_inbound_draft."originHubId" = contexts."hubId"
-                AND pending_inbound_draft.type = 'INBOUND'
-                AND pending_inbound_draft.status IN ('PENDING', 'WAITING')
-                AND pending_inbound_draft."deletedAt" IS NULL
-                AND NOT EXISTS (
-                  SELECT 1 FROM "order_inventory_transaction" pending_inbound_tx
-                  WHERE pending_inbound_tx."orderId" = pending_inbound_draft."orderId"
-                    AND (pending_inbound_tx."tripId" = pending_inbound_draft.id
-                         OR (pending_inbound_draft."tripCode" IS NOT NULL
-                             AND pending_inbound_tx."tripCode" = pending_inbound_draft."tripCode"))
-                    AND pending_inbound_tx.type = 'INBOUND'
-                    AND pending_inbound_tx."deletedAt" IS NULL
-                )
-            )
+          )
+          OR EXISTS (
+            SELECT 1 FROM "trip" pending_inbound_draft
+            WHERE pending_inbound_draft."orderId" = o.id
+              AND pending_inbound_draft."originHubId" = contexts."hubId"
+              AND pending_inbound_draft.type = 'INBOUND'
+              AND pending_inbound_draft.status IN ('PENDING', 'WAITING')
+              AND pending_inbound_draft."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND pending_inbound_draft."assignedByUserId" IS NOT NULL
+              AND pending_inbound_draft."deletedAt" IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM "order_inventory_transaction" pending_inbound_tx
+                WHERE pending_inbound_tx."orderId" = pending_inbound_draft."orderId"
+                  AND (pending_inbound_tx."tripId" = pending_inbound_draft.id
+                       OR (pending_inbound_draft."tripCode" IS NOT NULL
+                           AND pending_inbound_tx."tripCode" = pending_inbound_draft."tripCode"))
+                  AND pending_inbound_tx.type = 'INBOUND'
+                  AND pending_inbound_tx."createdAt" < (($2::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+                  AND pending_inbound_tx."deletedAt" IS NULL
+              )
           )
         )
     `,

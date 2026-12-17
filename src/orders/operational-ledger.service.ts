@@ -426,9 +426,9 @@ export class OperationalLedgerService {
     return `EXISTS (SELECT 1 FROM "trip_stop" ptis JOIN "trip" ptit ON ptit."tripCode" = ptis."tripCode" AND ptit."deletedAt" IS NULL WHERE ptis."tripCode" = order.currentTripCode AND ptis."hubId" = :userHubId AND ptis."status" = 'PENDING' AND ptis."deletedAt" IS NULL AND ptit."type" = 'TRANSFER')`;
   }
 
-  /** An unreceived inbound draft belongs to the hub on its pending trip row. */
+  /** A warehouse user-created inbound draft belongs to the hub on its pending trip row. */
   pendingInboundDraftAtHubSql(): string {
-    return `EXISTS (SELECT 1 FROM "trip" pibt WHERE pibt."orderId" = order.id AND pibt."originHubId" = :userHubId AND pibt."type" = 'INBOUND' AND pibt."status" IN ('PENDING', 'WAITING') AND pibt."deletedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM "order_inventory_transaction" pibtx WHERE pibtx."orderId" = pibt."orderId" AND (pibtx."tripId" = pibt."id" OR (pibt."tripCode" IS NOT NULL AND pibtx."tripCode" = pibt."tripCode")) AND pibtx."type" = 'INBOUND' AND pibtx."deletedAt" IS NULL))`;
+    return `EXISTS (SELECT 1 FROM "trip" pibt WHERE pibt."orderId" = order.id AND pibt."originHubId" = :userHubId AND pibt."type" = 'INBOUND' AND pibt."status" IN ('PENDING', 'WAITING') AND pibt."assignedByUserId" IS NOT NULL AND pibt."deletedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM "order_inventory_transaction" pibtx WHERE pibtx."orderId" = pibt."orderId" AND (pibtx."tripId" = pibt."id" OR (pibt."tripCode" IS NOT NULL AND pibtx."tripCode" = pibt."tripCode")) AND pibtx."type" = 'INBOUND' AND pibtx."deletedAt" IS NULL))`;
   }
 
   /** The viewer hub already issued an outbound/transfer invoice for `order`. */
@@ -448,7 +448,7 @@ export class OperationalLedgerService {
     const draftList = DRAFT_LIKE_STATUSES.map((s) => `'${s}'`).join(', ');
     return `(CASE
       WHEN ${this.hubStockSql()} > 0 THEN 'INBOUND'
-      WHEN ${this.pendingInboundDraftAtHubSql()} THEN 'PENDING_INBOUND'
+      WHEN ${this.pendingInboundDraftAtHubSql()} THEN 'DRAFT'
       WHEN ${this.pendingInboundSql()} THEN 'PENDING_INBOUND'
       WHEN order.status IN (${draftList}) AND COALESCE(order.currentHubId, order.originHubId) = :userHubId THEN 'DRAFT'
       WHEN ${this.hubDispatchedSql()} AND ${this.hubStockSql()} <= 0 THEN 'COMPLETED_INBOUND'

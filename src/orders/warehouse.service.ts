@@ -616,7 +616,7 @@ export class WarehouseService {
         // Transfer stops are handled by the transfer workflow, not warehouse inbound.
         // Keep an order visible when this hub already holds physical stock for it.
         q.andWhere(
-          `NOT (${this.ledgerService.pendingTransferInboundAtHubSql()} AND ${this.ledgerService.hubStockSql()} <= 0)`,
+          `NOT (${this.ledgerService.pendingTransferInboundAtHubSql()} AND ${this.ledgerService.hubStockSql()} <= 0 AND NOT ${this.ledgerService.pendingInboundDraftAtHubSql()})`,
         );
       }
       if (flowUpper === 'OUTBOUND_LOOKUP') {
@@ -696,7 +696,7 @@ export class WarehouseService {
           q.andWhere(`${statusExpr} IN (${sqlList(DRAFT_STATUSES)})`);
           if (useHubContext) {
             q.andWhere(
-              'COALESCE(order.currentHubId, order.originHubId) = :userHubId',
+              `(COALESCE(order.currentHubId, order.originHubId) = :userHubId OR ${this.ledgerService.pendingInboundDraftAtHubSql()})`,
               { userHubId },
             );
           }
