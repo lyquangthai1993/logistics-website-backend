@@ -820,7 +820,7 @@ export class WarehouseService {
     const storedCount = bucketCount(
       (hs, stock) => STORED_STATUSES.includes(hs) && stock > 0,
     );
-    const draftCount = bucketCount((hs) => WAITING_STATUSES.includes(hs));
+    const draftCount = bucketCount((hs) => DRAFT_STATUSES.includes(hs));
     const dispatchedCount = bucketCount(
       (hs) => DISPATCHED_STATUSES.includes(hs) || hs === 'COMPLETED_INBOUND',
     );
